@@ -1,0 +1,229 @@
+import {
+  AlertCircle,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Loader2,
+  Sparkles,
+  Wrench,
+  XCircle
+} from "lucide-react";
+import { useState } from "react";
+import type { AgentCitation, AgentMessage } from "../../types";
+import { MarkdownContent } from "../MarkdownContent";
+import { AgentActionCard } from "./AgentActionCard";
+
+type AgentMessageListProps = {
+  messages: AgentMessage[];
+  statusText: string;
+  actionBusyId: string | null;
+  onCitationClick: (citation: AgentCitation) => void;
+  onConfirmAction: (proposalId: string) => void;
+  onRejectAction: (proposalId: string) => void;
+};
+
+function ToolTimeline({ message }: { message: AgentMessage }) {
+  const hasRunning = message.toolCalls.some((t) => t.status === "running");
+  const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
+  const expanded = manualExpanded ?? hasRunning;
+
+  if (message.toolCalls.length === 0) {
+    return null;
+  }
+
+  return (
+    <div className={`agent-tool-timeline${hasRunning ? " is-running" : ""}`}>
+      <button
+        type="button"
+        className="agent-tool-timeline-toggle"
+        onClick={() => setManualExpanded((prev) => !(prev ?? hasRunning))}
+      >
+        {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        {hasRunning ? <Loader2 size={12} className="spin" /> : <Wrench size={12} />}
+        <span className="agent-tool-timeline-label">
+          {hasRunning
+            ? `正在调用工具（${message.toolCalls.length} 步）...`
+            : `已执行 ${message.toolCalls.length} 个工具步骤`}
+        </span>
+      </button>
+      {expanded && (
+        <ul className="agent-tool-call-list">
+          {message.toolCalls.map((tc) => (
+            <li key={tc.callId} className={`agent-tool-call-item status-${tc.status}`}>
+              <span className="agent-tool-call-icon">
+                {tc.status === "running" ? (
+                  <Loader2 size={12} className="spin" />
+                ) : tc.status === "error" ? (
+                  <XCircle size={12} />
+                ) : (
+                  <CheckCircle2 size={12} />
+                )}
+              </span>
+              <span className="agent-tool-call-body">
+                <strong>{tc.label || tc.toolName}</strong>
+                {tc.resultSummary && <small>{tc.resultSummary}</small>}
+              </span>
+              {typeof tc.durationMs === "number" && (
+                <span className="agent-tool-call-ms">{tc.durationMs}ms</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function CopyMessageButton({ content }: { content: string }) {
+  const [copied, setCopied] = useState(false);
+
+  async function handleCopy() {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // Ignore clipboard failures in restricted environments
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      className="agent-copy-btn"
+      onClick={() => void handleCopy()}
+      title="复制 Markdown 回复"
+    >
+      {copied ? <Check size={12} /> : <Copy size={12} />}
+      <span>{copied ? "已复制" : "复制"}</span>
+    </button>
+  );
+}
+
+export function AgentMessageList({
+  messages,
+  statusText,
+  actionBusyId,
+  onCitationClick,
+  onConfirmAction,
+  onRejectAction
+}: AgentMessageListProps) {
+  return (
+    <div className="agent-message-list" role="log" aria-live="polite">
+      {messages.map((msg) => {
+        const isUser = msg.role === "user";
+        const isStreaming = msg.status === "streaming";
+        return (
+          <article
+            key={String(msg.id)}
+            className={`agent-message ${isUser ? "role-user" : "role-assistant"} status-${msg.status}`}
+          >
+            {!isUser && (msg.activeSkillId || msg.model) && (
+              <div className="agent-message-meta">
+                {msg.activeSkillId && (
+                  <span className="agent-skill-badge">
+                    <Sparkles size={11} />
+                    {msg.activeSkillName || msg.activeSkillId}
+                  </span>
+                )}
+                {msg.model && <span className="agent-model-badge">{msg.model}</span>}
+              </div>
+            )}
+
+            {isUser && (msg.context?.pageNumber || msg.context?.selectedText) && (
+              <div className="agent-user-context-pills">
+                {msg.context.pageNumber && <span>第 {msg.context.pageNumber} 页</span>}
+                {msg.context.selectedText && (
+                  <span title={msg.context.selectedText}>
+                    引用划词（{msg.context.selectedText.length} 字）
+                  </span>
+                )}
+              </div>
+            )}
+
+            {!isUser && <ToolTimeline message={msg} />}
+
+            {isStreaming && !msg.content && (
+              <div className="agent-streaming-status">
+                <Loader2 size={14} className="spin" />
+                <span>{statusText || "正在思考并调用工具..."}</span>
+              </div>
+            )}
+
+            {msg.content && (
+              <div className="agent-message-content">
+                {isUser ? (
+                  <p className="agent-user-text">{msg.content}</p>
+                ) : (
+                  <div className="markdown-preview compact">
+                    <MarkdownContent content={msg.content} />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {msg.status === "cancelled" && (
+              <div className="agent-status-note">已手动停止本次生成。</div>
+            )}
+
+            {msg.error && (
+              <div className="agent-error-box">
+                <AlertCircle size={14} />
+                <span>{msg.error}</span>
+              </div>
+            )}
+
+            {!isUser && msg.actions.length > 0 && (
+              <div className="agent-actions-stack">
+                {msg.actions.map((action) => (
+                  <AgentActionCard
+                    key={action.id}
+                    action={action}
+                    busy={actionBusyId === action.id}
+                    onConfirm={onConfirmAction}
+                    onReject={onRejectAction}
+                  />
+                ))}
+              </div>
+            )}
+
+            {!isUser && msg.citations.length > 0 && (
+              <div className="agent-citations-bar">
+                <span className="agent-citations-label">
+                  <BookOpen size={12} />
+                  引用证据
+                </span>
+                <div className="agent-citations-pills">
+                  {msg.citations.map((cit, idx) => (
+                    <button
+                      key={`${cit.paperId ?? "p"}-${cit.pageNumber ?? "pg"}-${cit.chunkId ?? idx}`}
+                      type="button"
+                      className="agent-citation-pill"
+                      onClick={() => onCitationClick(cit)}
+                      title={cit.snippet || cit.title || cit.paperTitle || ""}
+                    >
+                      <strong>[{cit.index ?? idx + 1}]</strong>
+                      <span>
+                        {cit.paperTitle ? `${cit.paperTitle.slice(0, 22)}${cit.paperTitle.length > 22 ? "…" : ""}` : cit.title || "来源"}
+                        {cit.pageNumber ? ` · P${cit.pageNumber}` : ""}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {!isUser && !isStreaming && msg.content && (
+              <div className="agent-message-footer-actions">
+                <CopyMessageButton content={msg.content} />
+              </div>
+            )}
+          </article>
+        );
+      })}
+    </div>
+  );
+}

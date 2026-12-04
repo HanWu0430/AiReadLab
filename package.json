@@ -1,0 +1,56 @@
+{
+  "name": "paper-read-agent",
+  "version": "0.1.0",
+  "description": "AiReadLab (艾瑞德) — Local-first academic paper discovery, library management, PDF deep-reading, and AI research Agent workspace.",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "author": "HanWu0430 <1045404357@qq.com>",
+  "homepage": "https://github.com/HanWu0430/AiReadLab#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/HanWu0430/AiReadLab.git"
+  },
+  "bugs": {
+    "url": "https://github.com/HanWu0430/AiReadLab/issues"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc && vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "backend:dev": "uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8765",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "build:backend": "python scripts/build_backend.py",
+    "test:frontend": "vitest run",
+    "test:frontend:watch": "vitest",
+    "test:backend": "pytest backend/tests",
+    "smoke:backend": "pytest backend/tests/test_platform_smoke.py",
+    "smoke:web": "vitest run src/App.smoke.test.tsx",
+    "bug-battery": "npm run smoke:backend && npm run smoke:web",
+    "verify": "npm run typecheck && npm run test:frontend && npm run build"
+  },
+  "dependencies": {
+    "@embedpdf/engine": "^3.5.0",
+    "@embedpdf/react": "^3.5.0",
+    "@tauri-apps/api": "^2.5.0",
+    "@tauri-apps/plugin-shell": "^2.3.6",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0",
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.2",
+    "@testing-library/user-event": "^14.6.1",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^4.3.1",
+    "jsdom": "^29.1.1",
+    "typescript": "^5.5.4",
+    "vite": "^5.4.0",
+    "vitest": "^4.1.10"
+  }
+}

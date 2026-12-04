@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to **AiReadLab (艾瑞德)** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-04
+
+### Added
+
+- **Dual Workspace Modes**: Instant switching between *Basic Reading* and *Knowledge Base Research* without deleting papers, annotations, or existing indexes.
+- **Paper Discovery**: Aggregated discovery across arXiv, OpenAlex, Semantic Scholar, and Crossref with saved topics, candidate pool curation, duplicate detection, and Markdown/CSV export.
+- **Library Management & Sync**: Local PDF / DOI / arXiv / BibTeX / RIS / CSL JSON import, read-only Zotero SQLite sync, Mendeley local cache import, Mendeley OAuth API sync (metadata, files, folders, annotations), file health checks, batch edits, and metadata enrichment.
+- **EmbedPDF Deep Reader**: Upgraded PDF reader powered by `@embedpdf/engine` + `@embedpdf/react` (WebAssembly) with multi-tab reading, continuous/single-page views, wheel zoom, rotation, outline, thumbnails, bookmarks, full-text search, fluorescent highlight palette, quick selection toolbar, streaming translation, and citation jumping.
+- **AI Agent, Provider Hub & Custom Skills**:
+  - Floating AI Agent drawer with multi-turn sessions, streaming responses, tool execution, and interactive action confirmation cards.
+  - Multi-provider **Provider Hub** with presets (OpenAI, DeepSeek, Qwen/DashScope, Zhipu GLM, Moonshot/Kimi, SiliconFlow, custom OpenAI-compatible gateways, local Ollama) and `fast / balanced / reasoning` tier routing with fallback.
+  - Built-in academic slash skills (`/digest`, `/deepread`, `/notes`) plus importable custom Skills with source inspection and SHA-256 code-fingerprint trust verification.
+- **Pre-read Cards & Reading Reports**: Customizable Markdown templates with prompt/evidence validation, version history, restore, and final draft locking.
+- **Optional Knowledge Base & Research Topics**: Traceable knowledge chunks, independent Embedding configuration, keyword/semantic/hybrid search, library-wide Q&A progress tracking, and topic workspaces.
+- **Desktop Packaging & Quality Infrastructure**: Tauri 2 desktop shell, PyInstaller sidecar packaging script (`scripts/build_backend.py`), local demo dataset seeder (`backend.app.demo_data`), GitHub Actions CI, and 220+ automated frontend/backend tests.
+
+### License
+
+- Released under **GNU Affero General Public License v3.0 (AGPL-3.0)**.

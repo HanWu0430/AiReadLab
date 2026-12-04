@@ -1,0 +1,1 @@
+{"main":{"identifier":"main","description":"Permissions required by the main application window.","local":true,"windows":["main"],"permissions":["core:default","shell:default"]}}

@@ -1,0 +1,68 @@
+name: Bug Report / 问题反馈
+description: 报告程序错误、异常崩溃或与预期不符的行为 / Report a bug or unexpected behavior
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先搜索是否已有类似 Issue，且**请勿贴入真实 API Key、OAuth 凭据或受版权保护的 PDF**。
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统 / Operating System
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows 11 / 10
+        - Linux
+    validations:
+      required: true
+
+  - type: dropdown
+    id: run_mode
+    attributes:
+      label: 运行方式 / Run Mode
+      options:
+        - Web 开发模式 (uvicorn + npm run dev)
+        - Tauri 桌面开发模式 (npm run tauri:dev)
+        - Tauri 桌面安装包 (tauri:build)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: workspace_mode
+    attributes:
+      label: 工作模式 / Workspace Mode
+      options:
+        - 基础阅读模式 (Basic Reading)
+        - 知识库研究模式 (Knowledge Base Research)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述 / Description
+      description: 简明描述发生了什么问题，以及预期行为。
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to Reproduce
+      placeholder: |
+        1. 打开 ...
+        2. 点击 ...
+        3. 观察到 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或截图 / Logs or Screenshots
+      description: 粘贴脱敏后的前端控制台或后端终端报错信息（如适用）。
+      render: text
