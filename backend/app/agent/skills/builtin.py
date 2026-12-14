@@ -53,7 +53,7 @@ max_steps: 7
 
 # 执行步骤
 1. 调用 `get_paper_outline` 掌握全篇结构与解析状态，调用 `list_paper_annotations` 了解用户已经关注的重点与疑问。
-2. 若 `hasParsedText=true`，针对方法章节与实验/消融章节，分批调用 `read_paper_pages`（或在 `hasSections=true` 时调用 `read_paper_section`）核对原文细节；若 `hasParsedText=false`，不要调用 `read_paper_pages` / `read_paper_section`，如实说明正文未解析并基于已有摘要与批注作答。
+2. 如需快速定位关键机制或消融结论，可先调用 `search_paper_context`（支持中英双语 `queries` 语义定位），再针对目标页码或章节分批调用 `read_paper_pages`（或在 `hasSections=true` 时调用 `read_paper_section`）或 `expand_chunk_context` 核对原文细节；若 `hasParsedText=false`，不要调用 `read_paper_pages` / `read_paper_section`，如实说明正文未解析并基于已有摘要与批注作答。
 3. 所有数据指标、Baseline 对比和局限性必须来自实际读取的页码正文，不得编造数字。
 4. 若用户明确要求记录要点，可调用 `save_annotation` 生成批注。
 
@@ -101,7 +101,7 @@ scopes: [topic, library, global, paper]
 requires_knowledge_mode: true
 slash: /compare
 quick_action: true
-tool_groups: [knowledge_read, library_read, paper_read]
+tool_groups: [knowledge_read, library_read, paper_read, topic_propose]
 model_tier: reasoning
 max_steps: 7
 ---
@@ -111,9 +111,10 @@ max_steps: 7
 
 # 执行步骤
 1. 若用户指定了某个集合（文件夹）或标签（或实时界面上下文中筛选了某个集合/标签），在调用 `search_library_papers` 与 `search_knowledge_base` 时传入 `collection` / `tag` 参数锁定范围。
-2. 将用户的对比需求拆解为 2–3 个具体检索视角（如方法机制、评估基准、局限性），多次调用 `search_knowledge_base` 召回跨论文证据。
-3. 如某篇关键论文细节不够清晰，可调用 `get_paper_outline` 核查，并在 `hasParsedText=true` 时调用 `read_paper_pages` 补充核对。
+2. 将用户的对比需求拆解为 2–3 个具体检索视角（如方法机制、评估基准、局限性），每次调用 `search_knowledge_base` 时建议在 `queries` 中同时传入中文和英文学术关键词，提升跨语言召回覆盖度。
+3. 若关键片段被公式或实验表截断，可调用 `expand_chunk_context(chunk_id=...)` 展开前后文，或调用 `get_paper_outline` + `read_paper_pages` 核对原页完整信息。
 4. 证据不足的维度在表格中明确填写“材料不足”，严禁臆造论文指标。
+5. 若用户要求将对比矩阵或综述结论沉淀归档，可调用 `save_topic_synthesis` 保存至已有或新建的研究主题并关联相关论文。
 
 # 输出要求
 1. 给出 **Markdown 对比表格**（论文 / 核心思路 / 数据集与指标 / 优势 / 局限）。

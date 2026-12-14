@@ -177,6 +177,86 @@ async def _handle_import_discovery_candidate(ctx: ToolContext, args: dict[str, A
     )
 
 
+async def _handle_save_topic_synthesis(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+    content = str(args.get("content") or "").strip()
+    if not content:
+        return ToolResult(ok=False, summary="缺少综述内容", content="请提供要沉淀的 Markdown 综述内容 content。")
+    raw_topic_id = args.get("topic_id")
+    if raw_topic_id is None and ctx.scope_type == "topic" and ctx.scope_id:
+        raw_topic_id = ctx.scope_id
+    topic_id = int(raw_topic_id) if raw_topic_id else None
+    topic_name = str(args.get("topic_name") or "").strip() or None
+    if not topic_id and not topic_name:
+        return ToolResult(ok=False, summary="缺少目标研究主题", content="请提供 topic_id 或新主题名称 topic_name。")
+    mode = str(args.get("mode") or "append").strip().lower()
+    if mode not in {"append", "replace"}:
+        mode = "append"
+    description = str(args.get("description") or "").strip() or None
+    raw_paper_ids = args.get("paper_ids") or []
+    paper_ids = []
+    for pid in raw_paper_ids:
+        try:
+            n = int(pid)
+            if n > 0 and n not in paper_ids:
+                paper_ids.append(n)
+        except (TypeError, ValueError):
+            continue
+    target_label = f"主题 #{topic_id}" if topic_id else f"新主题《{topic_name}》"
+    mode_label = "替换" if mode == "replace" else "追加"
+    payload = {
+        "topicId": topic_id,
+        "topicName": topic_name,
+        "description": description,
+        "mode": mode,
+        "content": content,
+        "paperIds": paper_ids,
+    }
+    paper_note = f"，并关联 {len(paper_ids)} 篇论文" if paper_ids else ""
+    return await _dispatch_write_action(
+        ctx,
+        action_type="save_topic_synthesis",
+        title=f"{mode_label}综述至{target_label}",
+        summary=f"将 {len(content)} 字跨文献综述/对比矩阵{mode_label}保存至{target_label}{paper_note}。",
+        payload=payload,
+    )
+
+
+async def _handle_add_papers_to_topic(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+    raw_topic_id = args.get("topic_id")
+    if raw_topic_id is None and ctx.scope_type == "topic" and ctx.scope_id:
+        raw_topic_id = ctx.scope_id
+    topic_id = int(raw_topic_id) if raw_topic_id else None
+    topic_name = str(args.get("topic_name") or "").strip() or None
+    if not topic_id and not topic_name:
+        return ToolResult(ok=False, summary="缺少目标研究主题", content="请提供 topic_id 或 topic_name。")
+    raw_paper_ids = args.get("paper_ids") or []
+    paper_ids = []
+    for pid in raw_paper_ids:
+        try:
+            n = int(pid)
+            if n > 0 and n not in paper_ids:
+                paper_ids.append(n)
+        except (TypeError, ValueError):
+            continue
+    if not paper_ids:
+        return ToolResult(ok=False, summary="缺少待加入论文 ID", content="请至少提供一个有效的整数 paper_ids。")
+    note = str(args.get("note") or "").strip() or None
+    target_label = f"主题 #{topic_id}" if topic_id else f"新主题《{topic_name}》"
+    payload = {
+        "topicId": topic_id,
+        "topicName": topic_name,
+        "paperIds": paper_ids,
+        "note": note,
+    }
+    return await _dispatch_write_action(
+        ctx,
+        action_type="add_papers_to_topic",
+        title=f"将 {len(paper_ids)} 篇论文归入{target_label}",
+        summary=f"论文 IDs：{', '.join(str(p) for p in paper_ids[:8])}" + (f" | 备注：{note[:60]}" if note else ""),
+        payload=payload,
+    )
+
+
 def register_write_tools(registry: ToolRegistry) -> None:
     registry.register(
         ToolSpec(
@@ -268,5 +348,57 @@ def register_write_tools(registry: ToolRegistry) -> None:
             scopes=("paper", "topic", "library", "global"),
             risk_level="write",
             handler=_handle_import_discovery_candidate,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="save_topic_synthesis",
+            group="topic_propose",
+            label="沉淀研究主题综述",
+            description="将跨文献对比矩阵或研究综述保存/追加到指定研究主题（若无 topic_id 可按 topic_name 自动创建并关联相关论文）。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "topic_id": {"type": "integer", "description": "已有研究主题 ID；新建主题时可省略。"},
+                    "topic_name": {"type": "string", "description": "当不传 topic_id 时指定要查找或新建的主题名称。"},
+                    "description": {"type": "string", "description": "可选：新建主题时的简短说明。"},
+                    "mode": {"type": "string", "enum": ["append", "replace"], "description": "写入模式，默认 append 追加。"},
+                    "content": {"type": "string", "description": "Markdown 格式的综述/对比矩阵内容。"},
+                    "paper_ids": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "description": "可选：同时归入该研究主题的论文 ID 列表。",
+                    },
+                },
+                "required": ["content"],
+            },
+            scopes=("paper", "topic", "library", "global"),
+            requires_knowledge_mode=True,
+            default_for_scopes=("topic",),
+            risk_level="write",
+            handler=_handle_save_topic_synthesis,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="add_papers_to_topic",
+            group="topic_propose",
+            label="归入研究主题",
+            description="将一篇或多篇本地论文加入到指定研究主题（可按 topic_name 自动创建主题）。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "topic_id": {"type": "integer", "description": "已有研究主题 ID；新建主题时可省略。"},
+                    "topic_name": {"type": "string", "description": "当不传 topic_id 时指定要查找或新建的主题名称。"},
+                    "paper_ids": {"type": "array", "items": {"type": "integer"}, "description": "要归入该主题的论文 ID 列表。"},
+                    "note": {"type": "string", "description": "可选：论文在该主题下的备注。"},
+                },
+                "required": ["paper_ids"],
+            },
+            scopes=("paper", "topic", "library", "global"),
+            requires_knowledge_mode=True,
+            default_for_scopes=("topic",),
+            risk_level="write",
+            handler=_handle_add_papers_to_topic,
         )
     )

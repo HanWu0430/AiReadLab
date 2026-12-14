@@ -203,8 +203,11 @@ def init_db() -> None:
                 chunk_index INTEGER NOT NULL DEFAULT 0,
                 file_id INTEGER REFERENCES paper_files(id) ON DELETE SET NULL,
                 page_number INTEGER,
+                page_end INTEGER,
+                section_title TEXT,
                 title TEXT NOT NULL DEFAULT '',
                 content TEXT NOT NULL,
+                search_text TEXT NOT NULL DEFAULT '',
                 content_hash TEXT NOT NULL,
                 metadata_json TEXT NOT NULL DEFAULT '{}',
                 source_updated_at TEXT,
@@ -229,6 +232,7 @@ def init_db() -> None:
                 model TEXT NOT NULL,
                 dimension INTEGER,
                 vector_json TEXT,
+                vector_blob BLOB,
                 content_hash TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'pending',
                 error TEXT,
@@ -457,7 +461,12 @@ def init_db() -> None:
         _ensure_column(conn, "research_topics", "summary_updated_at", "TEXT")
         _ensure_column(conn, "research_topic_papers", "note", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "agent_sessions", "model_override", "TEXT NOT NULL DEFAULT 'auto'")
+        _ensure_column(conn, "knowledge_chunks", "page_end", "INTEGER")
+        _ensure_column(conn, "knowledge_chunks", "section_title", "TEXT")
+        _ensure_column(conn, "knowledge_chunks", "search_text", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "knowledge_embeddings", "vector_blob", "BLOB")
         ensure_library_fts(conn)
+        ensure_knowledge_fts(conn)
 
 
 def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
@@ -487,6 +496,27 @@ def ensure_library_fts(conn: sqlite3.Connection) -> bool:
                 report_kind UNINDEXED,
                 source UNINDEXED,
                 updated_at UNINDEXED,
+                tokenize='unicode61'
+            )
+            """
+        )
+        return True
+    except sqlite3.OperationalError:
+        return False
+
+
+def ensure_knowledge_fts(conn: sqlite3.Connection) -> bool:
+    """Create the optional FTS5 index table used by BM25 knowledge chunk search."""
+    try:
+        conn.execute(
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_chunks_fts USING fts5(
+                chunk_id UNINDEXED,
+                paper_id UNINDEXED,
+                source_type UNINDEXED,
+                title,
+                paper_title,
+                search_terms,
                 tokenize='unicode61'
             )
             """

@@ -20,6 +20,7 @@ SECRETS_SETTING_KEY = "secrets"
 SECRET_FIELDS: tuple[tuple[str, str, str], ...] = (
     ("llm", "apiKey", "apiKey"),
     ("embedding", "embeddingApiKey", "embeddingApiKey"),
+    ("embedding", "rerankerApiKey", "rerankerApiKey"),
     ("integrations", "mendeleyClientSecret", "mendeleyClientSecret"),
     ("mendeley_oauth", "accessToken", "mendeleyAccessToken"),
     ("mendeley_oauth", "refreshToken", "mendeleyRefreshToken"),

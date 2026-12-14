@@ -164,6 +164,64 @@ def _load_library_taxonomy_hint(conn: Any) -> str:
     return "；".join(parts)
 
 
+def _load_knowledge_coverage_hint(
+    conn: Any,
+    *,
+    knowledge_mode_enabled: bool,
+    scope_type: str,
+    scope_id: int | None,
+) -> str:
+    if not knowledge_mode_enabled:
+        return ""
+    from backend.app import main as main_app
+
+    total_papers = int(conn.execute("SELECT COUNT(*) AS c FROM papers").fetchone()["c"] or 0)
+    chunk_row = conn.execute(
+        "SELECT COUNT(*) AS chunks, COUNT(DISTINCT paper_id) AS papers FROM knowledge_chunks"
+    ).fetchone()
+    chunks = int(chunk_row["chunks"] or 0) if chunk_row else 0
+    covered_papers = int(chunk_row["papers"] or 0) if chunk_row else 0
+
+    emb_settings = main_app._normalize_embedding_settings(
+        load_settings_with_secrets(conn, "embedding", main_app.DEFAULT_EMBEDDING_SETTINGS)
+    )
+    provider = emb_settings["embeddingProvider"]
+    model = emb_settings["embeddingModel"]
+    emb_err = main_app._embedding_configuration_error(emb_settings)
+    if emb_err is None:
+        vec_row = conn.execute(
+            """
+            SELECT COUNT(DISTINCT kc.id) AS cnt
+            FROM knowledge_chunks kc
+            JOIN knowledge_embeddings ke
+              ON ke.chunk_id = kc.id
+             AND ke.provider = ?
+             AND ke.model = ?
+             AND ke.status = 'ready'
+             AND ke.content_hash = kc.content_hash
+            """,
+            (provider, model),
+        ).fetchone()
+        ready_vecs = int(vec_row["cnt"] or 0) if vec_row else 0
+        vec_desc = f"语义模型 `{model}` 已向量化 {ready_vecs}/{chunks} 块"
+    else:
+        vec_desc = "语义向量未配置（当前仅使用 FTS5 BM25 关键词检索）"
+
+    parts = [f"库内 {total_papers} 篇论文中 {covered_papers} 篇已建块（共 {chunks} 块）；{vec_desc}"]
+    if main_app._reranker_configuration_error(emb_settings) is None:
+        parts.append(f"两阶段 Reranker 精排已启用（`{emb_settings.get('rerankerModel')}`）")
+    topic_rows = conn.execute("SELECT id, name FROM research_topics ORDER BY updated_at DESC, id DESC LIMIT 5").fetchall()
+    if topic_rows:
+        topic_list = "、".join(f"#{r['id']}《{r['name']}》" for r in topic_rows)
+        parts.append(f"已有研究主题：{topic_list}（可用 `get_topic_overview` / `save_topic_synthesis` 读写综述）")
+    if scope_type == "paper" and scope_id:
+        p_chunks = int(
+            conn.execute("SELECT COUNT(*) AS c FROM knowledge_chunks WHERE paper_id = ?", (int(scope_id),)).fetchone()["c"] or 0
+        )
+        parts.append(f"当前论文已建 {p_chunks} 个知识块（可用 `search_paper_context` 进行中英混合检索）")
+    return "；".join(parts)
+
+
 def _build_system_prompt(
     *,
     session: dict[str, Any],
@@ -174,6 +232,7 @@ def _build_system_prompt(
     eligible_skills: list[SkillDefinition],
     active_skill: SkillDefinition | None,
     library_taxonomy_hint: str = "",
+    knowledge_coverage_hint: str = "",
 ) -> str:
     scope_type = session["scopeType"]
     scope_id = session["scopeId"]
@@ -199,7 +258,7 @@ def _build_system_prompt(
         "",
         "## 核心原则",
         "1. **证据优先，严禁编造**：回答论文内容、实验指标或跨论文对比前，先调用工具读取大纲、页码正文、批注或知识库证据；材料不足时必须明确指出“材料不足”，绝不编造不存在的结论或页码。",
-        "2. **按需精准读原文**：不要猜测长论文后半段内容；先用 `get_paper_outline` 看章节、页码与解析状态。若返回 `hasParsedText=false`（PDF 尚未下载或未解析），请勿继续调用 `read_paper_pages` / `read_paper_section`，直接基于摘要、批注与知识库已有信息作答并在正文细节处注明“材料不足”；若 `hasSections=false` 但已有已解析页码，直接按页调用 `read_paper_pages`。",
+        "2. **先检索定位、再邻域/按页精读**：跨库或长论文定位问题时，优先在 `search_knowledge_base` 或 `search_paper_context` 中同时传入中英双语检索词；若检索返回的知识块被公式或实验表截断，可调用 `expand_chunk_context(chunk_id=...)` 展开前后文或用 `read_paper_pages` 精读对应页码。若 `get_paper_outline` 返回 `hasParsedText=false`，请勿继续调用 `read_paper_pages` / `read_paper_section`，直接基于摘要、批注与知识库已有信息作答。",
         "3. **标注可追溯来源**：关键结论后尽量标明出处，例如 `[第 X 页]` 或 `[论文标题, 第 X 页]`。",
         "4. **用清晰的中文 Markdown 组织回答**，结构紧凑、学术准确。",
         "",
@@ -230,6 +289,8 @@ def _build_system_prompt(
         lines.append(f"- 实时界面上下文：{'；'.join(ep_parts)}")
     if library_taxonomy_hint:
         lines.append(f"- 文献库归类概览：{library_taxonomy_hint}（用户询问某个集合或标签下的论文时，直接将其传给 `search_knowledge_base` 或 `search_library_papers` 的 `collection` / `tag` 参数）")
+    if knowledge_coverage_hint:
+        lines.append(f"- 知识库索引概览：{knowledge_coverage_hint}")
 
     if ephemeral_context.get("selectedText"):
         selected = str(ephemeral_context["selectedText"]).strip()[:2000]
@@ -348,6 +409,12 @@ async def run_agent_turn_stream(
         full_skills = load_all_skills(conn)
         memory_summary, history_messages = load_conversation_history_for_llm(conn, session_id)
         library_taxonomy_hint = _load_library_taxonomy_hint(conn)
+        knowledge_coverage_hint = _load_knowledge_coverage_hint(
+            conn,
+            knowledge_mode_enabled=knowledge_mode_enabled,
+            scope_type=session["scopeType"],
+            scope_id=session["scopeId"],
+        )
 
     # Resolve explicit skill (skillId -> slash command -> session pinnedSkillId)
     active_skill: SkillDefinition | None = None
@@ -483,6 +550,7 @@ async def run_agent_turn_stream(
         eligible_skills=eligible_skills,
         active_skill=active_skill,
         library_taxonomy_hint=library_taxonomy_hint,
+        knowledge_coverage_hint=knowledge_coverage_hint,
     )
     llm_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     llm_messages.extend(history_messages)
@@ -509,7 +577,7 @@ async def run_agent_turn_stream(
                 knowledge_mode_enabled=knowledge_mode_enabled,
                 active_skill=active_skill,
                 extra_specs=extra_custom_specs,
-                max_tools=10,
+                max_tools=14,
             )
             spec_by_name = {spec.name: spec for spec in resolved_specs}
             openai_tools = [spec.to_openai_schema() for spec in resolved_specs]

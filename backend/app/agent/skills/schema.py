@@ -28,9 +28,10 @@ KNOWN_TOOL_GROUPS = {
     "report_propose",
     "library_propose",
     "discovery_propose",
+    "topic_propose",
 }
 
-KNOWLEDGE_ONLY_GROUPS = {"knowledge_read"}
+KNOWLEDGE_ONLY_GROUPS = {"knowledge_read", "topic_propose"}
 
 
 @dataclass

@@ -5,6 +5,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ...database import connect
+from ...rag import merge_paper_context_results, rrf_fuse_multi_query_results
 from .registry import ToolContext, ToolRegistry, ToolResult, ToolSpec
 
 
@@ -97,7 +99,7 @@ def _ensure_paper_parsed_if_local(ctx: ToolContext, paper_id: int, paper: dict[s
     from backend.app import main as main_app
 
     try:
-        refreshed = main_app.parse_paper(paper_id)
+        refreshed = main_app._parse_paper_impl(paper_id)
         if isinstance(refreshed, dict) and refreshed.get("id"):
             return refreshed
     except Exception:
@@ -399,39 +401,121 @@ async def _handle_search_paper_context(ctx: ToolContext, args: dict[str, Any]) -
     from backend.app import main as main_app
 
     paper_id = _resolve_target_paper_id(ctx, args)
-    query = str(args.get("query") or "").strip()
+    raw_queries: list[str] = []
+    single_q = str(args.get("query") or "").strip()
+    if single_q:
+        raw_queries.append(single_q)
+    if isinstance(args.get("queries"), list):
+        for q_item in args["queries"]:
+            clean_q = str(q_item or "").strip()
+            if clean_q and clean_q not in raw_queries:
+                raw_queries.append(clean_q)
+    search_queries = raw_queries[:3]
     scope = str(args.get("scope") or "all").strip().lower()
     if scope not in {"all", "metadata", "text", "sections", "annotations", "reports"}:
         scope = "all"
     limit = max(1, min(int(args.get("limit") or 8), 15))
     if not paper_id:
         return ToolResult(ok=False, summary="缺少 paper_id", content="请指定 paper_id。")
-    if not query:
-        return ToolResult(ok=False, summary="缺少检索关键词", content="请提供检索关键词 query。")
+    if not search_queries:
+        return ToolResult(ok=False, summary="缺少检索关键词", content="请提供检索关键词 query 或 queries。")
 
     paper = main_app.get_paper(paper_id)
     paper = _ensure_paper_parsed_if_local(ctx, paper_id, paper)
-    results = main_app._search_paper_context(paper, query, scope, limit)
+
+    lexical_results: list[dict[str, Any]] = []
+    for q_text in search_queries:
+        lexical_results.extend(main_app._search_paper_context(paper, q_text, scope, limit))
+    lexical_results.sort(key=lambda item: (-int(item.get("score") or 0), str(item.get("title") or "")))
+
+    semantic_items: list[dict[str, Any]] = []
+    if ctx.knowledge_mode_enabled:
+        scope_to_source = {
+            "all": "all",
+            "metadata": "metadata",
+            "text": "text",
+            "sections": "section",
+            "annotations": "annotation",
+            "reports": "report",
+        }
+        mapped_source = scope_to_source.get(scope, "all")
+        try:
+            with connect() as conn:
+                if main_app._knowledge_mode_enabled(conn):
+                    main_app._ensure_knowledge_fresh_lightweight(conn, paper_ids=[paper_id])
+                    try:
+                        emb_status = main_app._knowledge_embedding_status(conn, paper_id=paper_id)
+                        if emb_status.get("configured") and (emb_status.get("pending", 0) > 0 or emb_status.get("staleEmbeddings", 0) > 0):
+                            batch_limit = 64 if emb_status.get("provider") in {"local", "ollama"} else 24
+                            await main_app._rebuild_knowledge_embeddings(conn, paper_id=paper_id, limit=batch_limit)
+                    except Exception:
+                        pass
+
+                    per_q_hybrid: list[list[dict[str, Any]]] = []
+                    is_multi_q = len(search_queries) > 1
+                    for q_text in search_queries:
+                        h_res = await main_app._hybrid_search_knowledge_chunks(
+                            conn,
+                            query=q_text,
+                            paper_id=paper_id,
+                            source_type=mapped_source,
+                            limit=max(limit * 2, 12),
+                            apply_rerank=not is_multi_q,
+                        )
+                        per_q_hybrid.append(h_res.get("items") or [])
+                    if not is_multi_q:
+                        semantic_items = per_q_hybrid[0][:limit]
+                    else:
+                        fused_single = rrf_fuse_multi_query_results(
+                            per_q_hybrid,
+                            source_type=mapped_source,
+                            limit=min(30, max(limit * 3, 20)),
+                            multi_paper=False,
+                        )
+                        semantic_items, _ = await main_app._rerank_knowledge_items(
+                            conn,
+                            query=search_queries[0],
+                            items=fused_single,
+                            source_type=mapped_source,
+                            limit=limit,
+                            multi_paper=False,
+                        )
+        except Exception:
+            semantic_items = []
+
+    merged_results = merge_paper_context_results(lexical_results, semantic_items, limit=limit)
     citations: list[dict[str, Any]] = []
     lines: list[str] = []
-    for idx, item in enumerate(results, start=1):
-        page_text = f" · 第 {item.get('pageNumber')} 页" if item.get("pageNumber") else ""
-        lines.append(f"{idx}. [{item.get('type')}] {item.get('title')}{page_text}\n   {item.get('snippet')}")
+    for idx, item in enumerate(merged_results, start=1):
+        page_num = item.get("pageNumber")
+        page_end = item.get("pageEnd") or page_num
+        if page_num and page_end and page_end != page_num:
+            page_text = f" · 第 {page_num}-{page_end} 页"
+        elif page_num:
+            page_text = f" · 第 {page_num} 页"
+        else:
+            page_text = ""
+        chunk_id = item.get("chunkId")
+        chunk_hint = f" (chunk_id={chunk_id})" if chunk_id else ""
+        body = str(item.get("content") or item.get("snippet") or "").strip()[:950]
+        lines.append(f"{idx}. [{item.get('type')}] {item.get('title')}{page_text}{chunk_hint}\n   {body}")
         citations.append(
             {
                 "paperId": paper_id,
                 "paperTitle": paper.get("title") or f"文献 #{paper_id}",
                 "sourceType": item.get("type") or "text",
+                "chunkId": chunk_id,
                 "fileId": item.get("fileId"),
                 "fileName": item.get("fileName"),
-                "pageNumber": item.get("pageNumber"),
+                "pageNumber": page_num,
                 "sectionId": item.get("sectionId"),
                 "annotationId": item.get("annotationId"),
                 "reportKind": item.get("reportKind"),
                 "title": item.get("title") or "正文片段",
-                "snippet": str(item.get("snippet") or "")[:220],
+                "snippet": str(item.get("snippet") or body)[:220],
             }
         )
+    query_label = " / ".join(search_queries)
     if not lines:
         if _paper_has_parsed_text(paper):
             hint = "建议换用更简短的英文原文核心词或调用 `read_paper_pages`。"
@@ -439,15 +523,15 @@ async def _handle_search_paper_context(ctx: ToolContext, args: dict[str, Any]) -
             hint = "注意：当前论文尚无已解析 PDF 正文，本次仅在元数据与批注中检索；请勿调用 `read_paper_pages` 或 `read_paper_section`。"
         return ToolResult(
             ok=True,
-            summary=f"单篇检索“{query}”无匹配结果",
-            content=f"在论文《{paper.get('title')}》中未检索到与“{query}”匹配的片段。{hint}",
+            summary=f"单篇检索“{query_label}”无匹配结果",
+            content=f"在论文《{paper.get('title')}》中未检索到与“{query_label}”匹配的片段。{hint}",
             data=[],
         )
     return ToolResult(
         ok=True,
-        summary=f"单篇检索“{query}”命中 {len(results)} 条片段",
+        summary=f"单篇检索“{query_label}”命中 {len(merged_results)} 条片段",
         content="\n\n".join(lines),
-        data=results,
+        data=merged_results,
         citations=citations,
     )
 
@@ -607,12 +691,17 @@ def register_paper_tools(registry: ToolRegistry) -> None:
             name="search_paper_context",
             group="paper_read",
             label="单篇资料检索",
-            description="在指定论文的元数据、正文、章节、批注、报告中按关键词搜索匹配片段。",
+            description="在指定论文的元数据、正文、章节、批注、报告中检索匹配片段（知识库模式下自动结合中英跨语言语义向量与 BM25 混合检索）。",
             parameters={
                 "type": "object",
                 "properties": {
                     "paper_id": {"type": "integer", "description": "论文 ID；当前论文会话可省略。"},
-                    "query": {"type": "string", "description": "检索关键词（建议使用论文中的核心英文术语或短语）。"},
+                    "query": {"type": "string", "description": "检索关键词或问题（中英文均可）。"},
+                    "queries": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "可选：扩展的多个中英双语检索词（最多 3 条）。",
+                    },
                     "scope": {
                         "type": "string",
                         "enum": ["all", "metadata", "text", "sections", "annotations", "reports"],

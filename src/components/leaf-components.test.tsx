@@ -78,6 +78,72 @@ describe("MarkdownContent", () => {
       { type: "paragraph", text: "plain" }
     ]);
   });
+
+  it("renders display math blocks ($$...$$ and \\[...\\]) and inline math ($...$ and \\(...\\)) with KaTeX", () => {
+    const sample = [
+      "公式解析",
+      "",
+      "$$ \\text{Score}(q, d) = \\text{Score}_{\\text{text}}(q, d) + \\lambda \\cdot \\text{Score}_{\\text{image}}(q, d) $$",
+      "",
+      "\\[",
+      "E = mc^2",
+      "\\]",
+      "",
+      "- $T_q$ 和 $T_d$ 是向量，复杂度为 \\(O(N^2)\\)。",
+      "- **权重 $\\alpha$** 与 $I_{proxy}$。"
+    ].join("\n");
+
+    const { container } = render(<MarkdownContent content={sample} />);
+
+    expect(container.querySelectorAll(".markdown-math-block .katex-display")).toHaveLength(2);
+    expect(container.querySelectorAll(".markdown-math-inline .katex")).toHaveLength(5);
+    const renderedHtmlText = Array.from(container.querySelectorAll(".katex-html"))
+      .map((node) => node.textContent ?? "")
+      .join(" ");
+    expect(renderedHtmlText).toContain("Score");
+    expect(renderedHtmlText).toContain("λ");
+    expect(renderedHtmlText).not.toContain("\\text{Score}");
+    expect(renderedHtmlText).not.toContain("\\lambda");
+  });
+
+  it("keeps code blocks, inline code, and currency literals untouched", () => {
+    const sample = [
+      "预算从 $10 到 $20，单价 $100，行内代码 `$T_q$` 不应渲染。",
+      "",
+      "```latex",
+      "$$ \\alpha + \\beta $$",
+      "```"
+    ].join("\n");
+
+    const { container } = render(<MarkdownContent content={sample} />);
+
+    expect(container.querySelectorAll(".katex")).toHaveLength(0);
+    expect(screen.getByText("$T_q$").tagName.toLowerCase()).toBe("code");
+    expect(screen.getByText("$$ \\alpha + \\beta $$").closest("pre")).not.toBeNull();
+    expect(container.textContent).toContain("$10 到 $20");
+    expect(container.textContent).toContain("$100");
+  });
+
+  it("handles malformed LaTeX gracefully and preserves search highlighting", () => {
+    const sample = "检索分数公式 $\\frac{1}{$ 与关键词 Score：\n\n$$ \\text{Score}(q, d) = \\alpha $$";
+    const { container } = render(<MarkdownContent content={sample} highlight="Score" />);
+
+    expect(container.querySelector(".katex-error")).not.toBeNull();
+    expect(container.querySelector(".markdown-math-block.markdown-math-highlight")).not.toBeNull();
+    const marks = screen.getAllByText(/Score/i).filter((node) => node.tagName.toLowerCase() === "mark");
+    expect(marks).toHaveLength(1);
+  });
+
+  it("parses single-line and multi-line math blocks deterministically", () => {
+    expect(
+      parseMarkdownBlocks("$$ a + b $$\n\n$$\nc = d\n$$\n\n\\[ e = f \\]\n\n\\[\ng = h\n\\]")
+    ).toEqual([
+      { type: "math", text: "a + b" },
+      { type: "math", text: "c = d" },
+      { type: "math", text: "e = f" },
+      { type: "math", text: "g = h" }
+    ]);
+  });
 });
 
 describe("KnowledgeQaProgressToast", () => {

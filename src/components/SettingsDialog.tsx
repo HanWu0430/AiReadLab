@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   CloudDownload,
@@ -17,12 +17,15 @@ import {
 import { api } from "../api";
 import { DEFAULT_MENDELEY_REDIRECT_URI, MENDELEY_DEVELOPER_APPS_URL, emptySettings } from "../constants";
 import { ProviderHubPanel } from "./agent/ProviderHubPanel";
+
+const MemoProviderHubPanel = memo(ProviderHubPanel);
 import type {
   EmbeddingTestResult,
   KnowledgeDataSummary,
   KnowledgeEmbeddingStatus,
   LLMTestResult,
   MendeleyOAuthStatus,
+  RerankerTestResult,
   ReportTemplateSettings,
   ReportTemplateValidation,
   Settings,
@@ -81,6 +84,16 @@ export function SettingsDialog({
   const [embeddingTesting, setEmbeddingTesting] = useState(false);
   const [embeddingStatus, setEmbeddingStatus] = useState<KnowledgeEmbeddingStatus | null>(null);
   const [embeddingRebuilding, setEmbeddingRebuilding] = useState(false);
+  const [embeddingRebuildProgress, setEmbeddingRebuildProgress] = useState<{
+    batch: number;
+    generated: number;
+    failed: number;
+    remaining: number;
+  } | null>(null);
+  const embeddingRebuildCancelRef = useRef(false);
+  const embeddingRebuildAbortRef = useRef<AbortController | null>(null);
+  const [rerankerTest, setRerankerTest] = useState<RerankerTestResult | null>(null);
+  const [rerankerTesting, setRerankerTesting] = useState(false);
   const [knowledgeDataSummary, setKnowledgeDataSummary] = useState<KnowledgeDataSummary | null>(null);
   const [knowledgeDataClearing, setKnowledgeDataClearing] = useState(false);
   const [activeSection, setActiveSection] = useState<SettingsSectionId>("basic");
@@ -228,11 +241,20 @@ export function SettingsDialog({
   }, [attemptClose, exitConfirmOpen]);
 
   useEffect(() => {
+    return () => {
+      embeddingRebuildCancelRef.current = true;
+      embeddingRebuildAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
     const container = contentRef.current;
     if (!container) {
       return;
     }
-    const handleScroll = () => {
+    let rafId: number | null = null;
+    const syncActiveSection = () => {
+      rafId = null;
       const containerRect = container.getBoundingClientRect();
       const ranked = SETTINGS_SECTIONS.map((section) => {
         const element = sectionRefs.current[section.id];
@@ -248,12 +270,22 @@ export function SettingsDialog({
       ranked.sort((left, right) => left.offset - right.offset);
       const next = ranked[0];
       if (next) {
-        setActiveSection(next.id);
+        setActiveSection((prev) => (prev === next.id ? prev : next.id));
       }
     };
-    handleScroll();
+    const handleScroll = () => {
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(syncActiveSection);
+      }
+    };
+    syncActiveSection();
     container.addEventListener("scroll", handleScroll, { passive: true });
-    return () => container.removeEventListener("scroll", handleScroll);
+    return () => {
+      container.removeEventListener("scroll", handleScroll);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
   }, [loading]);
 
   async function refreshSyncHistory() {
@@ -470,24 +502,113 @@ export function SettingsDialog({
     }
   }
 
+  async function testRerankerConnection() {
+    setRerankerTesting(true);
+    setRerankerTest(null);
+    try {
+      const result = await api.testRerankerSettings(settings);
+      setRerankerTest(result);
+      if (result.ok) {
+        setMessage(`Reranker 连接测试通过：${result.model ?? settings.rerankerModel ?? "Reranker"} (${result.elapsedMs} ms)`);
+      }
+    } catch (error) {
+      setRerankerTest({
+        ok: false,
+        elapsedMs: 0,
+        message: error instanceof Error ? error.message : String(error)
+      });
+    } finally {
+      setRerankerTesting(false);
+    }
+  }
+
+  function stopRebuildEmbeddingIndex() {
+    embeddingRebuildCancelRef.current = true;
+    embeddingRebuildAbortRef.current?.abort();
+  }
+
   async function rebuildEmbeddingIndex() {
     setEmbeddingRebuilding(true);
+    embeddingRebuildCancelRef.current = false;
+    setEmbeddingRebuildProgress({ batch: 1, generated: 0, failed: 0, remaining: embeddingStatus?.pending ?? 0 });
     try {
       const saved = await api.saveSettings({ ...settings, zoteroPath, mendeleyPath });
       const nextSettings = { ...emptySettings, ...saved };
       setSettings(nextSettings);
       onSettingsChanged(nextSettings);
       setSavedSnapshot(settingsSnapshot(nextSettings, zoteroPath, mendeleyPath, null));
-      const targetLimit = Math.max(100, Math.min(500, embeddingStatus?.pending || embeddingStatus?.chunks || 100));
-      const result = await api.rebuildKnowledgeEmbeddings({ limit: targetLimit });
-      setEmbeddingStatus(result.status);
-      const errorSuffix = result.errors.length ? `；失败示例：${result.errors[0]}` : "";
-      const remainingSuffix = typeof result.remaining === "number" && result.remaining > 0 ? `，仍有 ${result.remaining} 个待处理` : "";
-      setMessage(`语义索引已更新：本次处理 ${result.requested} 个，新增 ${result.generated} 个，失败 ${result.failed} 个${remainingSuffix}，待处理 ${result.status.pending} 个${errorSuffix}`);
+
+      const refreshedStatus = await api.getKnowledgeEmbeddingStatus().catch(() => null);
+      if (refreshedStatus) {
+        setEmbeddingStatus(refreshedStatus);
+        setEmbeddingRebuildProgress({ batch: 1, generated: 0, failed: 0, remaining: refreshedStatus.pending });
+      }
+      if (embeddingRebuildCancelRef.current) {
+        setMessage("已停止语义索引生成。");
+        return;
+      }
+
+      let totalRequested = 0;
+      let totalGenerated = 0;
+      let totalFailed = 0;
+      let lastErrors: string[] = [];
+      let lastStatus = refreshedStatus ?? embeddingStatus;
+      let batch = 0;
+      const perRequestLimit = Math.max(40, Math.min(120, (nextSettings.embeddingBatchSize ?? 32) * 3));
+      const maxBatches = 50;
+
+      while (batch < maxBatches && !embeddingRebuildCancelRef.current) {
+        batch += 1;
+        setEmbeddingRebuildProgress({
+          batch,
+          generated: totalGenerated,
+          failed: totalFailed,
+          remaining: lastStatus?.pending ?? 0
+        });
+        const controller = new AbortController();
+        embeddingRebuildAbortRef.current = controller;
+        const result = await api.rebuildKnowledgeEmbeddings({ limit: perRequestLimit }, controller.signal);
+        embeddingRebuildAbortRef.current = null;
+        lastStatus = result.status;
+        setEmbeddingStatus(result.status);
+        totalRequested += result.requested;
+        totalGenerated += result.generated;
+        totalFailed += result.failed;
+        if (result.errors.length && !lastErrors.length) {
+          lastErrors = result.errors;
+        }
+        const remaining = typeof result.remaining === "number" ? result.remaining : result.status.pending;
+        setEmbeddingRebuildProgress({
+          batch,
+          generated: totalGenerated,
+          failed: totalFailed,
+          remaining
+        });
+        if (remaining <= 0 || result.requested <= 0 || (result.generated <= 0 && result.failed > 0)) {
+          break;
+        }
+      }
+
+      const errorSuffix = lastErrors.length ? `；失败示例：${lastErrors[0]}` : "";
+      const cancelNote = embeddingRebuildCancelRef.current ? "（已手动停止）" : "";
+      const pendingCount = lastStatus?.pending ?? 0;
+      setMessage(
+        `语义索引已更新${cancelNote}：共处理 ${totalRequested} 个，新增 ${totalGenerated} 个，失败 ${totalFailed} 个，剩余待处理 ${pendingCount} 个${errorSuffix}`
+      );
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
+      if ((error instanceof DOMException || error instanceof Error) && error.name === "AbortError") {
+        const latestStatus = await api.getKnowledgeEmbeddingStatus().catch(() => null);
+        if (latestStatus) {
+          setEmbeddingStatus(latestStatus);
+        }
+        setMessage("已手动停止语义索引生成。");
+      } else {
+        setMessage(error instanceof Error ? error.message : String(error));
+      }
     } finally {
+      embeddingRebuildAbortRef.current = null;
       setEmbeddingRebuilding(false);
+      setEmbeddingRebuildProgress(null);
     }
   }
 
@@ -888,7 +1009,7 @@ export function SettingsDialog({
 		                <div className="settings-section settings-group-heading settings-category-heading wide-field" data-tour-id="settings-ai" ref={(element) => { sectionRefs.current.ai = element; }}>
               <h3>AI 服务与多模型路由</h3>
                 </div>
-                <ProviderHubPanel setMessage={setMessage} />
+                <MemoProviderHubPanel setMessage={setMessage} />
                 <label>
               默认翻译语言
               <input value={settings.defaultLanguage ?? ""} onChange={(event) => setSettings({ ...settings, defaultLanguage: event.target.value })} />
@@ -931,7 +1052,7 @@ export function SettingsDialog({
               Embedding 模型
               <input
                 value={settings.embeddingModel ?? ""}
-                placeholder="text-embedding-3-small / bge-m3 / nomic-embed-text"
+                placeholder="qwen3-embedding:0.6b / bge-m3 / text-embedding-3-small"
                 onChange={(event) => setSettings({ ...settings, embeddingModel: event.target.value })}
               />
                 </label>
@@ -961,6 +1082,25 @@ export function SettingsDialog({
                 max={256}
                 value={settings.embeddingBatchSize ?? 32}
                 onChange={(event) => setSettings({ ...settings, embeddingBatchSize: Number(event.target.value) || 32 })}
+              />
+                </label>
+                <label>
+              自动增量更新策略
+              <select
+                value={settings.embeddingAutoIndex ?? "local_only"}
+                onChange={(event) => setSettings({ ...settings, embeddingAutoIndex: event.target.value as Settings["embeddingAutoIndex"] })}
+              >
+                <option value="local_only">仅本地/局域网模型自动更新（推荐）</option>
+                <option value="always">所有模型变更后自动更新</option>
+                <option value="off">关闭（仅手动生成）</option>
+              </select>
+                </label>
+                <label className="wide-field">
+              Query 检索指令前缀（可选）
+              <input
+                value={settings.embeddingQueryInstruction ?? ""}
+                placeholder="留空则对 Qwen3-Embedding 自动补全学术检索指令"
+                onChange={(event) => setSettings({ ...settings, embeddingQueryInstruction: event.target.value })}
               />
                 </label>
                 <div className="embedding-status-panel wide-field">
@@ -993,26 +1133,54 @@ export function SettingsDialog({
 	                    ? `${embeddingStatus.provider} / ${embeddingStatus.model || "未填写模型"} · ${embeddingStatus.dimension} 维 · 失败 ${embeddingStatus.failed} · 过期 ${embeddingStatus.staleEmbeddings}`
 	                    : "保存配置后可在这里查看知识块向量索引覆盖情况。"}
                 </span>
+                {embeddingStatus && embeddingStatus.chunks > 0 && (
+                  <div className="embedding-progress-wrap" aria-label="语义索引覆盖进度">
+                    <div className="embedding-progress-track">
+                      <div
+                        className="embedding-progress-bar"
+                        style={{
+                          width: `${Math.min(100, Math.round((embeddingStatus.embedded / Math.max(1, embeddingStatus.chunks)) * 100))}%`
+                        }}
+                      />
+                    </div>
+                    <small className="embedding-progress-meta">
+                      {embeddingRebuildProgress
+                        ? `第 ${embeddingRebuildProgress.batch} 批处理中 · 已新增 ${embeddingRebuildProgress.generated} · 剩余 ${embeddingRebuildProgress.remaining}`
+                        : `已向量化 ${embeddingStatus.embedded}/${embeddingStatus.chunks} 块 (${Math.round((embeddingStatus.embedded / Math.max(1, embeddingStatus.chunks)) * 100)}%)`}
+                    </small>
+                  </div>
+                )}
               </div>
               <div className="embedding-status-actions">
-                <button className="text-button" type="button" onClick={testEmbeddingConnection} disabled={embeddingTesting}>
+                <button className="text-button" type="button" onClick={testEmbeddingConnection} disabled={embeddingTesting || embeddingRebuilding}>
                   {embeddingTesting ? <Loader2 size={14} className="spin" /> : <CheckCircle2 size={14} />}
                   测试 Embedding
                 </button>
-                <button className="text-button" type="button" onClick={refreshEmbeddingStatus}>
+                <button className="text-button" type="button" onClick={refreshEmbeddingStatus} disabled={embeddingRebuilding}>
                   <RefreshCw size={14} />
                   刷新状态
                 </button>
-	                <button
-		                  className="secondary-action"
-		                  type="button"
-		                  onClick={rebuildEmbeddingIndex}
-		                  disabled={embeddingRebuilding || Boolean(embeddingDraftConfigurationError)}
-		                  title={embeddingDraftConfigurationError || (embeddingDraftDiffersFromSaved ? "保存当前配置并生成语义索引" : "生成或更新语义索引")}
-		                >
-	                  {embeddingRebuilding ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />}
-	                  {embeddingDraftDiffersFromSaved ? "保存并生成" : "生成/更新"}
-	                </button>
+                {embeddingRebuilding ? (
+                  <button
+                    className="secondary-action"
+                    type="button"
+                    onClick={stopRebuildEmbeddingIndex}
+                  >
+                    <Loader2 size={14} className="spin" />
+                    停止生成
+                  </button>
+                ) : (
+                  <button
+                    className="secondary-action"
+                    type="button"
+                    onClick={rebuildEmbeddingIndex}
+                    disabled={Boolean(embeddingDraftConfigurationError)}
+                    title={embeddingDraftConfigurationError || (embeddingDraftDiffersFromSaved ? "保存当前配置并生成语义索引" : "自动分批补齐全部未向量化知识块")}
+                  >
+                    <Sparkles size={14} />
+                    {embeddingDraftDiffersFromSaved ? "保存并生成" : "生成/更新"}
+                  </button>
+                )}
               </div>
                 </div>
                 {!embeddingDraftDiffersFromSaved && embeddingStatus?.failedSamples && embeddingStatus.failedSamples.length > 0 && (
@@ -1053,6 +1221,93 @@ export function SettingsDialog({
                     </button>
                   </div>
                 )}
+                  </div>
+                )}
+
+                <div className="settings-section settings-group-heading settings-subsection-heading wide-field" data-tour-id="settings-reranker">
+                  <h3>Reranker / 两阶段精排设置（可选）</h3>
+                  <p>接入兼容 `/v1/rerank` 的交叉编码重排服务（如工作站部署的 Qwen3-Reranker-0.6B），对混合召回候选二次打分；网络不可达时自动回退 RRF。</p>
+                </div>
+                <label className="reranker-toggle-field wide-field">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.rerankerEnabled)}
+                    onChange={(event) => setSettings({ ...settings, rerankerEnabled: event.target.checked })}
+                  />
+                  <span>启用两阶段 Reranker 精排</span>
+                </label>
+                <label>
+                  Reranker Base URL
+                  <input
+                    value={settings.rerankerBaseUrl ?? ""}
+                    placeholder="http://172.31.170.194:8084/v1"
+                    onChange={(event) => setSettings({ ...settings, rerankerBaseUrl: event.target.value })}
+                  />
+                </label>
+                <label>
+                  Reranker API key
+                  <input
+                    type="password"
+                    placeholder={settings.rerankerApiKeySet ? "已保存，留空则不修改" : "同主机留空自动复用 Embedding Key"}
+                    value={settings.rerankerApiKey ?? ""}
+                    onChange={(event) => setSettings({ ...settings, rerankerApiKey: event.target.value })}
+                  />
+                </label>
+                <label>
+                  Reranker 模型
+                  <input
+                    value={settings.rerankerModel ?? ""}
+                    placeholder="Qwen3-Reranker-0.6B"
+                    onChange={(event) => setSettings({ ...settings, rerankerModel: event.target.value })}
+                  />
+                </label>
+                <label>
+                  Reranker 路径
+                  <input
+                    value={settings.rerankerPath ?? "/rerank"}
+                    placeholder="/rerank"
+                    onChange={(event) => setSettings({ ...settings, rerankerPath: event.target.value })}
+                  />
+                </label>
+                <label>
+                  精排候选基准 Top-N
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={settings.rerankerTopN ?? 8}
+                    onChange={(event) => setSettings({ ...settings, rerankerTopN: Number(event.target.value) || 8 })}
+                  />
+                </label>
+                <div className="embedding-status-panel wide-field">
+                  <div>
+                    <strong>{settings.rerankerEnabled ? "Reranker 两阶段精排：已启用" : "Reranker 两阶段精排：未启用"}</strong>
+                    <span>
+                      {settings.rerankerModel
+                        ? `${settings.rerankerModel} · ${settings.rerankerBaseUrl || "未填写地址"}${settings.rerankerPath || "/rerank"}`
+                        : "填写工作站 Reranker 地址与模型后，可先点击右侧按钮测试连通性与跨语言打分。"}
+                    </span>
+                  </div>
+                  <div className="embedding-status-actions">
+                    <button className="text-button" type="button" onClick={testRerankerConnection} disabled={rerankerTesting}>
+                      {rerankerTesting ? <Loader2 size={14} className="spin" /> : <CheckCircle2 size={14} />}
+                      测试 Reranker
+                    </button>
+                  </div>
+                </div>
+                {rerankerTest && (
+                  <div className={`llm-test-result wide-field ${rerankerTest.ok ? (rerankerTest.rankingPassed === false ? "warning" : "ok") : "error"}`}>
+                    <div className="llm-test-heading">
+                      {rerankerTest.ok ? <CheckCircle2 size={16} /> : <X size={16} />}
+                      <strong>{rerankerTest.ok ? "Reranker 测试通过" : "Reranker 测试失败"}</strong>
+                      <span>{rerankerTest.elapsedMs > 0 ? `${rerankerTest.elapsedMs} ms` : "未完成请求"}</span>
+                    </div>
+                    <p>{rerankerTest.message}</p>
+                    <div className="llm-test-meta">
+                      {rerankerTest.model && <span>模型：{rerankerTest.model}</span>}
+                      {typeof rerankerTest.topScore === "number" && <span>相关得分：{rerankerTest.topScore.toFixed(4)}</span>}
+                      {typeof rerankerTest.bottomScore === "number" && <span>干扰得分：{rerankerTest.bottomScore.toFixed(4)}</span>}
+                    </div>
                   </div>
                 )}
                 </>}

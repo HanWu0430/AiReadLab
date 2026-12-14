@@ -1,0 +1,193 @@
+name: Release Desktop Installers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (defaults to v<package.json version>)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS Apple Silicon
+            platform: macos-arm64
+            os: macos-latest
+          - label: Windows x64
+            platform: windows-x64
+            os: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ github.event.inputs.tag }}" ]]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            PKG_VER=$(node -p "require('./package.json').version")
+            TAG="v${PKG_VER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install Python dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements.txt pyinstaller
+
+      - name: Build & smoke-test frozen Python backend sidecar
+        run: python scripts/build_backend.py
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Build macOS app & DMG
+        if: matrix.platform == 'macos-arm64'
+        shell: bash
+        run: |
+          npm run tauri:build -- --bundles app
+          APP_PATH=$(find src-tauri/target/release/bundle/macos -maxdepth 1 -name "*.app" | head -n 1)
+          test -n "${APP_PATH}"
+          test -x "${APP_PATH}/Contents/Resources/paper-agent-backend/paper-agent-backend"
+          mkdir -p dmg-staging release-assets
+          ditto "${APP_PATH}" "dmg-staging/$(basename "${APP_PATH}")"
+          ln -s /Applications dmg-staging/Applications
+          hdiutil create \
+            -volname "AiReadLab" \
+            -srcfolder dmg-staging \
+            -ov \
+            -format UDZO \
+            "release-assets/AiReadLab-${{ steps.meta.outputs.tag }}-macOS-AppleSilicon.dmg"
+          ls -lh release-assets/
+
+      - name: Build Windows NSIS installer
+        if: matrix.platform == 'windows-x64'
+        shell: pwsh
+        run: |
+          npm run tauri:build -- --bundles nsis
+          $installer = Get-ChildItem -Path "src-tauri\target\release\bundle\nsis" -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $installer) {
+            throw "NSIS installer not found in src-tauri\target\release\bundle\nsis"
+          }
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+          $dest = "release-assets\AiReadLab-${{ steps.meta.outputs.tag }}-Windows-x64-setup.exe"
+          Copy-Item -Path $installer.FullName -Destination $dest -Force
+          Get-ChildItem -Path "release-assets"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.platform }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ github.event.inputs.tag }}" ]]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            PKG_VER=$(node -p "require('./package.json').version")
+            TAG="v${PKG_VER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Download built installers
+        uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        shell: bash
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Write release notes
+        shell: bash
+        run: |
+          cat << 'EOF' > release-notes.md
+          ## 📦 下载安装包 / Download Installers
+
+          内置独立 Python 后端，下载后可直接安装使用，无需配置 Python 或 Node.js 环境。
+
+          | 平台 / Platform | 安装包 / Asset | 安装方式 / How to Install |
+          | --- | --- | --- |
+          | **macOS (Apple Silicon / M1–M4)** | `AiReadLab-${{ steps.meta.outputs.tag }}-macOS-AppleSilicon.dmg` | 打开 DMG，将 **艾瑞德** 拖入「应用程序」 |
+          | **Windows (x64)** | `AiReadLab-${{ steps.meta.outputs.tag }}-Windows-x64-setup.exe` | 双击安装向导完成安装（支持简体中文 / 英文） |
+
+          > [!NOTE]
+          > **首次打开安全提示说明（开源项目暂未购买商业代码签名证书）**：
+          > - **macOS**：如提示“无法验证开发者”或“已损坏，无法打开”，请在终端执行一次：
+          >   ```bash
+          >   xattr -cr /Applications/艾瑞德.app
+          >   ```
+          >   或在「系统设置 → 隐私与安全性」中点击“仍要打开”。
+          > - **Windows**：如弹出 Microsoft Defender SmartScreen 保护窗口，点击 **「更多信息」→「仍要运行」** 即可。
+
+          ---
+
+          ## ✨ 本版本亮点 / Highlights
+
+          - **KaTeX 数学公式渲染**：AI Agent 回答、预读卡片与阅读报告全面支持行内与块级 LaTeX 公式。
+          - **RAG 引擎 Phase 1–3 升级**：精确页码切块、中英文与 PDF 目录章节识别、RRF 混合检索、单篇跨语言深搜与上下文扩展、独立 Reranker 服务配置与连通性测试。
+          - **五大学术斜杠指令**：内置 `/digest`、`/deepread`、`/notes`、`/compare`、`/scout`，配合写操作确认卡片与自定义 Skill（含 SHA-256 源码防篡改校验）。
+          - **跨平台桌面打包**：macOS & Windows 独立安装包开箱即用，Windows 后台无黑框静默拉起本地后端。
+
+          详细更新记录请查看 [CHANGELOG.md](https://github.com/HanWu0430/AiReadLab/blob/main/CHANGELOG.md)。
+          EOF
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: AiReadLab (艾瑞德) ${{ steps.meta.outputs.tag }}
+          body_path: release-notes.md
+          files: release-assets/*
+          make_latest: true

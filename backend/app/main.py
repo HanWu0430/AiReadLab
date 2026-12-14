@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -9,10 +10,10 @@ from contextlib import asynccontextmanager
 from time import perf_counter
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
-from fastapi import BackgroundTasks, FastAPI, File, HTTPException, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
@@ -57,6 +58,30 @@ from .mendeley_oauth import disconnect as disconnect_mendeley
 from .mendeley_oauth import handle_callback as handle_mendeley_callback
 from .mendeley_oauth import status as mendeley_oauth_status
 from .pdf_tools import file_hash, infer_pdf_title, inspect_pdf, sanitize_pdf_file
+from .rag import (
+    KNOWLEDGE_CHUNK_OVERLAP,
+    KNOWLEDGE_CHUNK_SIZE,
+    apply_rerank_scores,
+    build_contextual_header,
+    build_rerank_document_text,
+    compose_search_text,
+    cosine_similarity_with_norm,
+    decode_vector_any,
+    encode_vector_blob,
+    ensure_knowledge_fts_synced,
+    estimate_chunk_page,
+    extract_sections_enhanced,
+    format_embedding_query,
+    knowledge_fts_available,
+    l2_norm,
+    normalize_chunk_content,
+    parse_rerank_response,
+    rrf_fuse_and_rank,
+    search_knowledge_fts_rows,
+    split_knowledge_text,
+    split_knowledge_text_page_aware,
+    sync_knowledge_fts_paper,
+)
 from .zotero import detect as detect_zotero
 from .zotero import import_zotero
 
@@ -175,6 +200,14 @@ DEFAULT_EMBEDDING_SETTINGS = {
     "embeddingDimension": 1536,
     "embeddingPath": "/embeddings",
     "embeddingBatchSize": 32,
+    "embeddingQueryInstruction": "",
+    "embeddingAutoIndex": "local_only",
+    "rerankerEnabled": False,
+    "rerankerBaseUrl": "",
+    "rerankerApiKey": "",
+    "rerankerModel": "",
+    "rerankerPath": "/rerank",
+    "rerankerTopN": 8,
 }
 
 WorkspaceMode = Literal["reading", "knowledge"]
@@ -427,6 +460,14 @@ class LLMSettingsPayload(BaseModel):
     embeddingDimension: int | None = None
     embeddingPath: str | None = None
     embeddingBatchSize: int | None = None
+    embeddingQueryInstruction: str | None = None
+    embeddingAutoIndex: str | None = None
+    rerankerEnabled: bool | None = None
+    rerankerBaseUrl: str | None = None
+    rerankerApiKey: str | None = None
+    rerankerModel: str | None = None
+    rerankerPath: str | None = None
+    rerankerTopN: int | None = None
     workspaceMode: WorkspaceMode | None = None
 
 
@@ -446,6 +487,19 @@ class EmbeddingTestPayload(BaseModel):
     embeddingDimension: int | None = None
     embeddingPath: str | None = None
     embeddingBatchSize: int | None = None
+    embeddingQueryInstruction: str | None = None
+    embeddingAutoIndex: str | None = None
+
+
+class RerankerTestPayload(BaseModel):
+    rerankerEnabled: bool | None = None
+    rerankerBaseUrl: str | None = None
+    rerankerApiKey: str | None = None
+    rerankerModel: str | None = None
+    rerankerPath: str | None = None
+    rerankerTopN: int | None = None
+    embeddingBaseUrl: str | None = None
+    embeddingApiKey: str | None = None
 
 
 class ReportTemplateSettingsPayload(BaseModel):
@@ -667,13 +721,15 @@ def clear_knowledge_index() -> dict[str, Any]:
         before = _knowledge_data_summary(conn)
         conn.execute("DELETE FROM knowledge_embeddings")
         conn.execute("DELETE FROM knowledge_chunks")
+        if knowledge_fts_available(conn):
+            conn.execute("DELETE FROM knowledge_chunks_fts")
         conn.execute("DELETE FROM settings WHERE key = 'knowledge_chunks_signature'")
         after = _knowledge_data_summary(conn)
     return {"cleared": True, "deleted": before, "summary": after}
 
 
 @app.post("/knowledge/embeddings/rebuild")
-async def rebuild_knowledge_embeddings(payload: KnowledgeEmbeddingRebuildPayload) -> dict[str, Any]:
+async def rebuild_knowledge_embeddings(payload: KnowledgeEmbeddingRebuildPayload, request: Request) -> dict[str, Any]:
     init_db()
     with connect() as conn:
         _require_knowledge_mode(conn)
@@ -683,6 +739,7 @@ async def rebuild_knowledge_embeddings(payload: KnowledgeEmbeddingRebuildPayload
             paper_id=payload.paperId,
             limit=payload.limit,
             force=payload.force,
+            is_disconnected=request.is_disconnected,
         )
 
 
@@ -1951,7 +2008,7 @@ def get_paper_knowledge_status(paper_id: int) -> dict[str, Any]:
 
 
 @app.patch("/papers/{paper_id}")
-def update_paper(paper_id: int, payload: PaperUpdatePayload) -> dict[str, Any]:
+def update_paper(paper_id: int, payload: PaperUpdatePayload, background_tasks: BackgroundTasks) -> dict[str, Any]:
     init_db()
     provided = payload.model_fields_set
     assignments: list[str] = []
@@ -1995,6 +2052,8 @@ def update_paper(paper_id: int, payload: PaperUpdatePayload) -> dict[str, Any]:
             replace_collections(conn, paper_id, _normalize_name_list(payload.collections or []), "local")
         if "tags" in provided or "collections" in provided:
             conn.execute("UPDATE papers SET updated_at = ? WHERE id = ?", (now_iso(), paper_id))
+        if assignments or "tags" in provided or "collections" in provided:
+            _schedule_paper_knowledge_sync(conn, paper_id, background_tasks=background_tasks)
     return get_paper(paper_id)
 
 
@@ -2150,7 +2209,7 @@ async def enrich_paper_metadata_batch(payload: BatchMetadataEnrichmentPayload | 
 
 
 @app.post("/papers/import/pdf")
-def import_pdf(file: UploadFile = File(...)) -> dict[str, Any]:
+def import_pdf(background_tasks: BackgroundTasks, file: UploadFile = File(...)) -> dict[str, Any]:
     init_db()
     now = now_iso()
     temp_name = Path(file.filename or "Untitled Paper").stem
@@ -2165,14 +2224,14 @@ def import_pdf(file: UploadFile = File(...)) -> dict[str, Any]:
         )
         paper_id = int(cursor.lastrowid)
         _store_uploaded_pdf(conn, paper_id, file, now)
-        knowledge = _refresh_paper_after_pdf(conn, paper_id)
+        knowledge = _schedule_paper_knowledge_sync(conn, paper_id, background_tasks=background_tasks, rebuild_sections=True)
     detail = get_paper(paper_id)
     detail["knowledge"] = knowledge
     return detail
 
 
 @app.post("/papers/{paper_id}/files")
-def attach_pdf_to_paper(paper_id: int, file: UploadFile = File(...)) -> dict[str, Any]:
+def attach_pdf_to_paper(paper_id: int, background_tasks: BackgroundTasks, file: UploadFile = File(...)) -> dict[str, Any]:
     init_db()
     now = now_iso()
     with connect() as conn:
@@ -2180,7 +2239,7 @@ def attach_pdf_to_paper(paper_id: int, file: UploadFile = File(...)) -> dict[str
             raise HTTPException(status_code=404, detail="Paper not found")
         _store_uploaded_pdf(conn, paper_id, file, now)
         conn.execute("UPDATE papers SET updated_at = ? WHERE id = ?", (now, paper_id))
-        knowledge = _refresh_paper_after_pdf(conn, paper_id)
+        knowledge = _schedule_paper_knowledge_sync(conn, paper_id, background_tasks=background_tasks, rebuild_sections=True)
     detail = get_paper(paper_id)
     detail["knowledge"] = knowledge
     return detail
@@ -2462,8 +2521,7 @@ async def import_link(payload: LinkImportPayload) -> dict[str, Any]:
     }
 
 
-@app.post("/papers/{paper_id}/parse")
-def parse_paper(paper_id: int) -> dict[str, Any]:
+def _parse_paper_impl(paper_id: int, background_tasks: BackgroundTasks | None = None) -> dict[str, Any]:
     now = now_iso()
     with connect() as conn:
         paper = conn.execute("SELECT id FROM papers WHERE id = ?", (paper_id,)).fetchone()
@@ -2497,11 +2555,16 @@ def parse_paper(paper_id: int) -> dict[str, Any]:
             )
             parsed += 1
         conn.execute("UPDATE papers SET updated_at = ? WHERE id = ?", (now, paper_id))
-        knowledge = _refresh_paper_after_pdf(conn, paper_id)
+        knowledge = _schedule_paper_knowledge_sync(conn, paper_id, background_tasks=background_tasks, rebuild_sections=True)
     detail = get_paper(paper_id)
     detail["parsedFiles"] = parsed
     detail["knowledge"] = knowledge
     return detail
+
+
+@app.post("/papers/{paper_id}/parse")
+def parse_paper(paper_id: int, background_tasks: BackgroundTasks) -> dict[str, Any]:
+    return _parse_paper_impl(paper_id, background_tasks=background_tasks)
 
 
 @app.get("/papers/{paper_id}/sections")
@@ -2520,7 +2583,7 @@ def list_paper_sections(paper_id: int) -> dict[str, Any]:
 
 
 @app.post("/papers/{paper_id}/sections/parse")
-def parse_paper_sections(paper_id: int) -> dict[str, Any]:
+def parse_paper_sections(paper_id: int, background_tasks: BackgroundTasks) -> dict[str, Any]:
     init_db()
     with connect() as conn:
         paper = conn.execute("SELECT id FROM papers WHERE id = ?", (paper_id,)).fetchone()
@@ -2528,7 +2591,7 @@ def parse_paper_sections(paper_id: int) -> dict[str, Any]:
             raise HTTPException(status_code=404, detail="Paper not found")
         created = _rebuild_paper_sections(conn, paper_id)
         sections = _list_paper_sections(conn, paper_id)
-        knowledge = _refresh_paper_knowledge_chunks_if_enabled(conn, paper_id, sections_created=created)
+        knowledge = _schedule_paper_knowledge_sync(conn, paper_id, background_tasks=background_tasks, sections_created=created)
     return {
         "paperId": paper_id,
         "created": created,
@@ -2551,7 +2614,7 @@ def get_file(file_id: int) -> FileResponse:
 
 
 @app.post("/papers/{paper_id}/annotations")
-def create_annotation(paper_id: int, payload: AnnotationPayload) -> dict[str, Any]:
+def create_annotation(paper_id: int, payload: AnnotationPayload, background_tasks: BackgroundTasks) -> dict[str, Any]:
     text = payload.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Annotation text cannot be empty")
@@ -2595,6 +2658,7 @@ def create_annotation(paper_id: int, payload: AnnotationPayload) -> dict[str, An
                 (*updates.values(), duplicate["id"]),
             )
             row = conn.execute("SELECT * FROM annotations WHERE id = ?", (duplicate["id"],)).fetchone()
+            _schedule_paper_knowledge_sync(conn, paper_id, background_tasks=background_tasks)
             result = dict(_annotation(row))
             result["merged"] = True
             return result
@@ -2621,11 +2685,12 @@ def create_annotation(paper_id: int, payload: AnnotationPayload) -> dict[str, An
         conn.execute("UPDATE papers SET updated_at = ? WHERE id = ?", (now, paper_id))
         annotation_id = int(cursor.lastrowid)
         row = conn.execute("SELECT * FROM annotations WHERE id = ?", (annotation_id,)).fetchone()
+        _schedule_paper_knowledge_sync(conn, paper_id, background_tasks=background_tasks)
         return _annotation(row)
 
 
 @app.patch("/papers/{paper_id}/annotations/{annotation_id}")
-def update_annotation(paper_id: int, annotation_id: int, payload: AnnotationUpdatePayload) -> dict[str, Any]:
+def update_annotation(paper_id: int, annotation_id: int, payload: AnnotationUpdatePayload, background_tasks: BackgroundTasks) -> dict[str, Any]:
     updates = _annotation_update_values(paper_id, payload)
     if not updates:
         raise HTTPException(status_code=400, detail="No annotation fields to update")
@@ -2646,11 +2711,12 @@ def update_annotation(paper_id: int, annotation_id: int, payload: AnnotationUpda
         )
         conn.execute("UPDATE papers SET updated_at = ? WHERE id = ?", (now, paper_id))
         updated = conn.execute("SELECT * FROM annotations WHERE id = ?", (annotation_id,)).fetchone()
+        _schedule_paper_knowledge_sync(conn, paper_id, background_tasks=background_tasks)
         return _annotation(updated)
 
 
 @app.delete("/papers/{paper_id}/annotations/{annotation_id}")
-def delete_annotation(paper_id: int, annotation_id: int) -> dict[str, Any]:
+def delete_annotation(paper_id: int, annotation_id: int, background_tasks: BackgroundTasks) -> dict[str, Any]:
     now = now_iso()
     with connect() as conn:
         row = conn.execute(
@@ -2661,6 +2727,7 @@ def delete_annotation(paper_id: int, annotation_id: int) -> dict[str, Any]:
             raise HTTPException(status_code=404, detail="Annotation not found")
         conn.execute("DELETE FROM annotations WHERE id = ? AND paper_id = ?", (annotation_id, paper_id))
         conn.execute("UPDATE papers SET updated_at = ? WHERE id = ?", (now, paper_id))
+        _schedule_paper_knowledge_sync(conn, paper_id, background_tasks=background_tasks)
     return {"deleted": True, "id": annotation_id}
 
 
@@ -2929,7 +2996,7 @@ def _report_prompt_checks(paper: dict[str, Any], kind: str, stats: dict[str, Any
 
 
 @app.put("/papers/{paper_id}/report/{kind}")
-def save_report(paper_id: int, kind: str, payload: ReportPayload) -> dict[str, Any]:
+def save_report(paper_id: int, kind: str, payload: ReportPayload, background_tasks: BackgroundTasks) -> dict[str, Any]:
     _validate_report_kind(kind)
     now = now_iso()
     with connect() as conn:
@@ -2961,6 +3028,7 @@ def save_report(paper_id: int, kind: str, payload: ReportPayload) -> dict[str, A
             (paper_id, kind, payload.content, now, now),
         )
         conn.execute("UPDATE papers SET updated_at = ? WHERE id = ?", (now, paper_id))
+        _schedule_paper_knowledge_sync(conn, paper_id, background_tasks=background_tasks)
     return get_paper(paper_id)
 
 
@@ -3007,7 +3075,7 @@ def finalize_report(paper_id: int, kind: str) -> dict[str, Any]:
 
 
 @app.post("/papers/{paper_id}/report/{kind}/versions/{version_id}/restore")
-def restore_report_version(paper_id: int, kind: str, version_id: int) -> dict[str, Any]:
+def restore_report_version(paper_id: int, kind: str, version_id: int, background_tasks: BackgroundTasks) -> dict[str, Any]:
     _validate_report_kind(kind)
     now = now_iso()
     with connect() as conn:
@@ -3047,6 +3115,7 @@ def restore_report_version(paper_id: int, kind: str, version_id: int) -> dict[st
             (paper_id, kind, version["content"], version["provider"], version["model"], now, now),
         )
         conn.execute("UPDATE papers SET updated_at = ? WHERE id = ?", (now, paper_id))
+        _schedule_paper_knowledge_sync(conn, paper_id, background_tasks=background_tasks)
     return get_paper(paper_id)
 
 
@@ -3117,11 +3186,13 @@ def get_settings() -> dict[str, Any]:
         safe["apiKeySet"] = True
     if safe.get("embeddingApiKey"):
         safe["embeddingApiKeySet"] = True
+    if safe.get("rerankerApiKey"):
+        safe["rerankerApiKeySet"] = True
     if safe.get("mendeleyClientId"):
         safe["mendeleyClientIdSet"] = True
     if safe.get("mendeleyClientSecret"):
         safe["mendeleyClientSecretSet"] = True
-    return {k: v for k, v in safe.items() if k not in {"apiKey", "embeddingApiKey", "mendeleyClientId", "mendeleyClientSecret"}}
+    return {k: v for k, v in safe.items() if k not in {"apiKey", "embeddingApiKey", "rerankerApiKey", "mendeleyClientId", "mendeleyClientSecret"}}
 
 
 INTEGRATION_SETTING_KEYS = {"zoteroPath", "mendeleyPath", "mendeleyClientId", "mendeleyClientSecret", "mendeleyRedirectUri"}
@@ -3134,6 +3205,14 @@ EMBEDDING_SETTING_KEYS = {
     "embeddingDimension",
     "embeddingPath",
     "embeddingBatchSize",
+    "embeddingQueryInstruction",
+    "embeddingAutoIndex",
+    "rerankerEnabled",
+    "rerankerBaseUrl",
+    "rerankerApiKey",
+    "rerankerModel",
+    "rerankerPath",
+    "rerankerTopN",
 }
 WORKSPACE_SETTING_KEYS = {"workspaceMode"}
 
@@ -3170,6 +3249,23 @@ def _settings_for_embedding_test(payload: EmbeddingTestPayload) -> dict[str, Any
     settings = _normalize_embedding_settings({**previous, **embedding_payload})
     if not settings.get("embeddingApiKey") and previous.get("embeddingApiKey"):
         settings["embeddingApiKey"] = previous["embeddingApiKey"]
+    if not settings.get("rerankerApiKey") and previous.get("rerankerApiKey"):
+        settings["rerankerApiKey"] = previous["rerankerApiKey"]
+    return settings
+
+
+def _settings_for_reranker_test(payload: RerankerTestPayload) -> dict[str, Any]:
+    payload_data = payload.model_dump(exclude_none=True)
+    with connect() as conn:
+        previous = _normalize_embedding_settings(load_settings_with_secrets(conn, "embedding", DEFAULT_EMBEDDING_SETTINGS))
+    merged = {**previous, **payload_data}
+    if "rerankerEnabled" not in payload_data:
+        merged["rerankerEnabled"] = True
+    settings = _normalize_embedding_settings(merged)
+    if not settings.get("embeddingApiKey") and previous.get("embeddingApiKey"):
+        settings["embeddingApiKey"] = previous["embeddingApiKey"]
+    if not settings.get("rerankerApiKey") and previous.get("rerankerApiKey"):
+        settings["rerankerApiKey"] = previous["rerankerApiKey"]
     return settings
 
 
@@ -3199,6 +3295,8 @@ def save_llm_settings(payload: LLMSettingsPayload) -> dict[str, Any]:
         embedding_settings = _normalize_embedding_settings({**previous_embedding, **embedding_payload})
         if not embedding_settings.get("embeddingApiKey") and previous_embedding.get("embeddingApiKey"):
             embedding_settings["embeddingApiKey"] = previous_embedding["embeddingApiKey"]
+        if not embedding_settings.get("rerankerApiKey") and previous_embedding.get("rerankerApiKey"):
+            embedding_settings["rerankerApiKey"] = previous_embedding["rerankerApiKey"]
         persist_secret_fields(conn, "embedding", embedding_settings)
         if workspace_payload:
             _set_workspace_mode(conn, workspace_payload["workspaceMode"])
@@ -3307,6 +3405,60 @@ async def test_embedding_settings(payload: EmbeddingTestPayload) -> dict[str, An
         "dimensionMatched": dimension_matched,
         "elapsedMs": round((perf_counter() - started) * 1000),
         "message": f"Embedding 连接测试通过，返回 {actual_dimension} 维向量。{dimension_note}",
+    }
+
+
+@app.post("/settings/reranker/test")
+async def test_reranker_settings(payload: RerankerTestPayload) -> dict[str, Any]:
+    settings = _settings_for_reranker_test(payload)
+    model = settings.get("rerankerModel") or ""
+    started = perf_counter()
+    configuration_error = _reranker_configuration_error(settings, ignore_enabled=True)
+    if configuration_error:
+        return {
+            "ok": False,
+            "model": model,
+            "elapsedMs": 0,
+            "message": configuration_error,
+        }
+    probe_query = "如何降低大模型推理阶段的 KV cache 显存占用？"
+    probe_docs = [
+        "Tomatoes require full sunlight and well-drained soil for optimal fruit yield.",
+        "We propose adaptive KV cache quantization to reduce GPU memory usage during LLM decoding.",
+    ]
+    try:
+        scores = await _request_rerank_scores(settings, probe_query, probe_docs, top_n=2)
+    except HTTPException as exc:
+        return {
+            "ok": False,
+            "model": model,
+            "elapsedMs": round((perf_counter() - started) * 1000),
+            "message": str(exc.detail),
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "model": model,
+            "elapsedMs": round((perf_counter() - started) * 1000),
+            "message": f"Reranker 连接测试失败：{_safe_error_preview(str(exc))}",
+        }
+    score_map = dict(scores)
+    rel_score = score_map.get(1)
+    irrel_score = score_map.get(0)
+    top_idx = scores[0][0] if scores else -1
+    sanity_note = (
+        f"相关片段得分 {rel_score:.4f}，干扰片段得分 {irrel_score:.4f}。"
+        if rel_score is not None and irrel_score is not None
+        else f"返回 {len(scores)} 条相关性打分。"
+    )
+    return {
+        "ok": True,
+        "model": model,
+        "elapsedMs": round((perf_counter() - started) * 1000),
+        "topScore": round(rel_score, 6) if rel_score is not None else None,
+        "bottomScore": round(irrel_score, 6) if irrel_score is not None else None,
+        "rankingPassed": top_idx == 1,
+        "message": f"Reranker 连接测试通过。{sanity_note}",
     }
 
 
@@ -3434,11 +3586,56 @@ def _normalize_embedding_settings(value: Any) -> dict[str, Any]:
     if provider not in {"openai_compatible", "ollama", "local", "disabled"}:
         provider = "openai_compatible"
     normalized["embeddingProvider"] = provider
-    for key in ("embeddingBaseUrl", "embeddingApiKey", "embeddingModel", "embeddingPath"):
+    for key in (
+        "embeddingBaseUrl",
+        "embeddingApiKey",
+        "embeddingModel",
+        "embeddingPath",
+        "embeddingQueryInstruction",
+        "rerankerBaseUrl",
+        "rerankerApiKey",
+        "rerankerModel",
+        "rerankerPath",
+    ):
         normalized[key] = str(source.get(key) or normalized[key]).strip()
+    if not normalized["rerankerPath"]:
+        normalized["rerankerPath"] = "/rerank"
     normalized["embeddingDimension"] = _bounded_int(source.get("embeddingDimension"), 1, 100_000, int(normalized["embeddingDimension"]))
     normalized["embeddingBatchSize"] = _bounded_int(source.get("embeddingBatchSize"), 1, 256, int(normalized["embeddingBatchSize"]))
+    normalized["rerankerEnabled"] = bool(source.get("rerankerEnabled", normalized["rerankerEnabled"]))
+    normalized["rerankerTopN"] = _bounded_int(source.get("rerankerTopN"), 1, 50, int(normalized["rerankerTopN"]))
+    auto_index = str(source.get("embeddingAutoIndex") or normalized["embeddingAutoIndex"]).strip()
+    if auto_index not in {"off", "local_only", "always"}:
+        auto_index = "local_only"
+    normalized["embeddingAutoIndex"] = auto_index
     return normalized
+
+
+def _reranker_configuration_error(settings: dict[str, Any], *, ignore_enabled: bool = False) -> str | None:
+    if not ignore_enabled and not settings.get("rerankerEnabled"):
+        return "Reranker 精排尚未启用。"
+    if not settings.get("rerankerBaseUrl"):
+        return "请先填写 Reranker Base URL（例如 http://172.31.170.194:8084/v1）。"
+    if not settings.get("rerankerModel"):
+        return "请先填写 Reranker 模型名称（例如 Qwen3-Reranker-0.6B）。"
+    return None
+
+
+def _resolve_reranker_api_key(settings: dict[str, Any]) -> str:
+    explicit = str(settings.get("rerankerApiKey") or "").strip()
+    if explicit:
+        return explicit
+    emb_key = str(settings.get("embeddingApiKey") or "").strip()
+    if not emb_key:
+        return ""
+    try:
+        r_host = (urlparse(str(settings.get("rerankerBaseUrl") or "")).hostname or "").casefold()
+        e_host = (urlparse(str(settings.get("embeddingBaseUrl") or "")).hostname or "").casefold()
+    except ValueError:
+        return ""
+    if r_host and r_host == e_host:
+        return emb_key
+    return ""
 
 
 def _embedding_configuration_error(settings: dict[str, Any]) -> str | None:
@@ -3503,6 +3700,8 @@ async def _generate_and_save_report(paper_id: int, kind: str, messages: list[dic
             (paper_id, kind, content, provider, model, now, now),
         )
         conn.execute("UPDATE papers SET updated_at = ? WHERE id = ?", (now, paper_id))
+        _refresh_paper_knowledge_chunks_if_enabled(conn, paper_id)
+    await _maybe_auto_embed_paper(paper_id)
     return get_paper(paper_id)
 
 
@@ -3619,7 +3818,7 @@ def _rebuild_paper_sections(conn: Any, paper_id: int, file_id: int | None = None
     if file_id is None:
         files = conn.execute(
             """
-            SELECT id, page_count, parsed_text
+            SELECT id, path, page_count, parsed_text
             FROM paper_files
             WHERE paper_id = ? AND parsed_text IS NOT NULL AND TRIM(parsed_text) != ''
             ORDER BY id
@@ -3631,7 +3830,7 @@ def _rebuild_paper_sections(conn: Any, paper_id: int, file_id: int | None = None
     else:
         files = conn.execute(
             """
-            SELECT id, page_count, parsed_text
+            SELECT id, path, page_count, parsed_text
             FROM paper_files
             WHERE paper_id = ? AND id = ? AND parsed_text IS NOT NULL AND TRIM(parsed_text) != ''
             ORDER BY id
@@ -3647,7 +3846,8 @@ def _rebuild_paper_sections(conn: Any, paper_id: int, file_id: int | None = None
 
     created = 0
     for file_row in files:
-        sections = _extract_sections_from_text(file_row["parsed_text"] or "", file_row["page_count"])
+        pdf_path = Path(file_row["path"]) if file_row["path"] else None
+        sections = extract_sections_enhanced(file_row["parsed_text"] or "", file_row["page_count"], pdf_path=pdf_path)
         for section in sections:
             created += 1
             next_order += 1
@@ -3656,7 +3856,7 @@ def _rebuild_paper_sections(conn: Any, paper_id: int, file_id: int | None = None
                 INSERT INTO paper_sections(
                     paper_id, file_id, title, level, section_order, page_start, page_end,
                     text, source, created_at, updated_at
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'heuristic', ?, ?)
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     paper_id,
@@ -3667,6 +3867,7 @@ def _rebuild_paper_sections(conn: Any, paper_id: int, file_id: int | None = None
                     section.get("pageStart"),
                     section.get("pageEnd"),
                     section.get("text") or "",
+                    section.get("source") or "heuristic",
                     now,
                     now,
                 ),
@@ -4568,6 +4769,11 @@ def _parse_downloaded_paper_file(paper_id: int, file_id: int, build_knowledge: b
                 sections_created = _rebuild_paper_sections(conn, paper_id, file_id=file_id)
                 if build_knowledge:
                     _refresh_paper_knowledge_chunks_if_enabled(conn, paper_id, sections_created=sections_created)
+        if parsed_text and build_knowledge:
+            try:
+                asyncio.run(_maybe_auto_embed_paper(paper_id))
+            except RuntimeError:
+                pass
     except Exception:
         with connect() as conn:
             conn.execute(
@@ -5779,8 +5985,6 @@ def _rebuild_library_fts(conn: Any) -> int:
 
 
 KNOWLEDGE_CHUNK_SOURCE_TYPES = ("metadata", "text", "section", "annotation", "report")
-KNOWLEDGE_CHUNK_SIZE = 1200
-KNOWLEDGE_CHUNK_OVERLAP = 200
 
 
 def _paper_scope_condition(alias: str, paper_id: int | None = None, paper_ids: list[int] | None = None) -> tuple[str, list[Any]]:
@@ -5929,6 +6133,9 @@ def _knowledge_embedding_status(conn: Any, paper_id: int | None = None, paper_id
         "path": settings["embeddingPath"],
         "batchSize": settings["embeddingBatchSize"],
         "apiKeySet": bool(settings.get("embeddingApiKey")),
+        "rerankerEnabled": bool(settings.get("rerankerEnabled")),
+        "rerankerConfigured": _reranker_configuration_error(settings) is None,
+        "rerankerModel": settings.get("rerankerModel") or "",
         "chunks": chunks,
         "papers": chunk_papers,
         "embedded": embedded,
@@ -5953,32 +6160,73 @@ def _knowledge_embedding_status(conn: Any, paper_id: int | None = None, paper_id
     }
 
 
+def _format_httpx_request_error(exc: httpx.RequestError) -> str:
+    raw = _safe_error_preview(str(exc).strip())
+    if isinstance(exc, httpx.ConnectTimeout):
+        return f"连接超时（目标地址未响应或防火墙/端口未放行）：{raw}" if raw else "连接超时（目标地址未响应或防火墙/端口未放行）"
+    if isinstance(exc, httpx.ReadTimeout):
+        return f"读取响应超时：{raw}" if raw else "读取响应超时"
+    if isinstance(exc, httpx.ConnectError):
+        return f"连接被拒绝或主机不可达：{raw}" if raw else "连接被拒绝或主机不可达"
+    return f"{type(exc).__name__}: {raw}" if raw else type(exc).__name__
+
+
 async def _rebuild_knowledge_embeddings(
     conn: Any,
     paper_id: int | None = None,
     limit: int = 50,
     force: bool = False,
+    paper_ids: list[int] | None = None,
+    is_disconnected: Any | None = None,
 ) -> dict[str, Any]:
     settings = _normalize_embedding_settings(load_settings_with_secrets(conn, "embedding", DEFAULT_EMBEDDING_SETTINGS))
     _require_embedding_configuration(settings)
     safe_limit = max(1, min(int(limit or 50), 500))
-    total_candidates = _knowledge_embedding_candidate_count(conn, settings, paper_id=paper_id, force=force)
-    candidates = _knowledge_embedding_candidates(conn, settings, paper_id=paper_id, limit=safe_limit, force=force)
+    total_candidates = _knowledge_embedding_candidate_count(
+        conn, settings, paper_id=paper_id, paper_ids=paper_ids, force=force
+    )
+    candidates = _knowledge_embedding_candidates(
+        conn, settings, paper_id=paper_id, paper_ids=paper_ids, limit=safe_limit, force=force
+    )
     generated = 0
     failed = 0
+    processed = 0
+    aborted = False
     errors: list[str] = []
     batch_size = max(1, min(int(settings["embeddingBatchSize"] or 32), 128))
     for offset in range(0, len(candidates), batch_size):
+        if is_disconnected is not None:
+            try:
+                if await is_disconnected():
+                    aborted = True
+                    break
+            except Exception:
+                pass
         batch = candidates[offset : offset + batch_size]
-        inputs = [str(row["content"] or "") for row in batch]
+        inputs = [
+            str((row["search_text"] if "search_text" in row.keys() and row["search_text"] else "") or row["content"] or "")
+            for row in batch
+        ]
         try:
             vectors = await _request_embedding_vectors(settings, inputs)
         except Exception as exc:
-            message = _safe_error_preview(str(exc))
+            raw_msg = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+            message = _safe_error_preview(raw_msg.strip() or type(exc).__name__)
             errors.append(message)
             for row in batch:
                 _upsert_knowledge_embedding(conn, settings, row, vector=None, status="failed", error=message)
             failed += len(batch)
+            processed += len(batch)
+            # Fail fast when the remote endpoint is unreachable/unauthorized so rebuild does not stall for minutes
+            if generated == 0 and (
+                "无法连接" in message
+                or "连接超时" in message
+                or "HTTP 401" in message
+                or "HTTP 403" in message
+                or "HTTP 404" in message
+                or failed >= batch_size * 2
+            ):
+                break
             continue
         if len(vectors) != len(batch):
             message = f"Embedding response count mismatch: expected {len(batch)}, got {len(vectors)}."
@@ -5986,22 +6234,25 @@ async def _rebuild_knowledge_embeddings(
             for row in batch:
                 _upsert_knowledge_embedding(conn, settings, row, vector=None, status="failed", error=message)
             failed += len(batch)
+            processed += len(batch)
             continue
         for row, vector in zip(batch, vectors):
             _upsert_knowledge_embedding(conn, settings, row, vector=vector, status="ready", error=None)
             generated += 1
+        processed += len(batch)
     status = _knowledge_embedding_status(conn, paper_id=paper_id)
-    remaining = max(0, total_candidates - len(candidates))
+    remaining = max(0, total_candidates - processed)
     return {
         "generated": generated,
         "failed": failed,
         "skipped": remaining,
         "remaining": remaining,
         "totalCandidates": total_candidates,
-        "requested": len(candidates),
+        "requested": processed,
         "limit": safe_limit,
         "paperId": paper_id,
         "force": force,
+        "aborted": aborted,
         "errors": errors[:10],
         "status": status,
     }
@@ -6017,32 +6268,87 @@ async def _semantic_search_knowledge_embeddings(
 ) -> dict[str, Any]:
     settings = _normalize_embedding_settings(load_settings_with_secrets(conn, "embedding", DEFAULT_EMBEDDING_SETTINGS))
     _require_embedding_configuration(settings)
-    query_vectors = await _request_embedding_vectors(settings, [query])
+    formatted_query = format_embedding_query(query, settings)
+    query_vectors = await _request_embedding_vectors(settings, [formatted_query])
     if not query_vectors:
         raise HTTPException(status_code=400, detail="Embedding API returned no query vector.")
-    query_vector = query_vectors[0]
+    query_vector = [float(x) for x in query_vectors[0]]
+    query_norm = l2_norm(query_vector)
     safe_limit = max(1, min(int(limit or 20), 80))
-    rows = _knowledge_embedding_search_rows(conn, settings, paper_id=paper_id, paper_ids=paper_ids, source_type=source_type)
-    terms = _knowledge_search_terms(query)
-    scored: list[dict[str, Any]] = []
+
+    conditions = [
+        "ke.provider = ?",
+        "ke.model = ?",
+        "ke.status = 'ready'",
+        "ke.content_hash = kc.content_hash",
+        "(ke.vector_blob IS NOT NULL OR ke.vector_json IS NOT NULL)",
+    ]
+    params: list[Any] = [settings["embeddingProvider"], settings["embeddingModel"]]
+    scope_sql, scope_params = _paper_scope_condition("kc", paper_id=paper_id, paper_ids=paper_ids)
+    if scope_sql:
+        conditions.append(scope_sql)
+        params.extend(scope_params)
+    normalized_source_type = (source_type or "").strip().lower()
+    if normalized_source_type and normalized_source_type != "all":
+        conditions.append("kc.source_type = ?")
+        params.append(normalized_source_type)
+    where_sql = f"WHERE {' AND '.join(conditions)}"
+    rows = conn.execute(
+        f"""
+        SELECT kc.id, kc.updated_at, ke.vector_blob, ke.vector_json
+        FROM knowledge_embeddings ke
+        JOIN knowledge_chunks kc ON kc.id = ke.chunk_id
+        {where_sql}
+        """,
+        params,
+    ).fetchall()
+
+    hits: list[tuple[float, str, int]] = []
     for row in rows:
-        vector = _coerce_saved_embedding_vector(row["vector_json"])
-        similarity = _cosine_similarity(query_vector, vector)
+        vec = decode_vector_any(row["vector_blob"], row["vector_json"])
+        similarity = cosine_similarity_with_norm(query_vector, query_norm, vec)
         if similarity <= 0:
             continue
-        item = _knowledge_chunk_to_api(row)
-        item["semanticScore"] = round(similarity, 6)
-        item["score"] = round(similarity * 1000)
-        item["snippet"] = _knowledge_chunk_snippet(item, query, terms)
-        scored.append(item)
-    scored.sort(key=lambda item: (-float(item.get("semanticScore") or 0), str(item.get("updatedAt") or ""), int(item.get("id") or 0)))
+        hits.append((similarity, str(row["updated_at"] or ""), int(row["id"])))
+
+    hits.sort(key=lambda entry: (-entry[0], entry[1], entry[2]))
+    total_hits = len(hits)
+    top_hits = hits[:safe_limit]
+    scored: list[dict[str, Any]] = []
+    if top_hits:
+        top_ids = [entry[2] for entry in top_hits]
+        sim_by_id = {entry[2]: entry[0] for entry in top_hits}
+        placeholders = ",".join("?" for _ in top_ids)
+        detail_rows = conn.execute(
+            f"""
+            SELECT kc.*, p.title AS paper_title, pf.original_name AS file_name
+            FROM knowledge_chunks kc
+            JOIN papers p ON p.id = kc.paper_id
+            LEFT JOIN paper_files pf ON pf.id = kc.file_id
+            WHERE kc.id IN ({placeholders})
+            """,
+            top_ids,
+        ).fetchall()
+        row_by_id = {int(r["id"]): r for r in detail_rows}
+        terms = _knowledge_search_terms(query)
+        for chunk_id in top_ids:
+            row = row_by_id.get(chunk_id)
+            if not row:
+                continue
+            similarity = sim_by_id[chunk_id]
+            item = _knowledge_chunk_to_api(row)
+            item["semanticScore"] = round(similarity, 6)
+            item["score"] = round(similarity * 1000)
+            item["snippet"] = _knowledge_chunk_snippet(item, query, terms)
+            scored.append(item)
+
     return {
         "query": query,
-        "total": len(scored),
+        "total": total_hits,
         "limit": safe_limit,
         "status": _knowledge_chunk_status(conn, paper_id=paper_id, paper_ids=paper_ids),
         "embedding": _knowledge_embedding_status(conn, paper_id=paper_id, paper_ids=paper_ids),
-        "items": scored[:safe_limit],
+        "items": scored,
     }
 
 
@@ -6053,38 +6359,71 @@ async def _hybrid_search_knowledge_chunks(
     paper_ids: list[int] | None = None,
     source_type: str | None = None,
     limit: int = 20,
+    apply_rerank: bool = True,
 ) -> dict[str, Any]:
     safe_limit = max(1, min(int(limit or 20), 80))
-    keyword_result = _search_knowledge_chunks(conn, query=query, paper_id=paper_id, paper_ids=paper_ids, source_type=source_type, limit=safe_limit * 2)
+    emb_settings = _normalize_embedding_settings(load_settings_with_secrets(conn, "embedding", DEFAULT_EMBEDDING_SETTINGS))
+    rerank_active = apply_rerank and _reranker_configuration_error(emb_settings) is None
+    recall_limit = max(safe_limit * 4, 30)
+    keyword_result = _search_knowledge_chunks(
+        conn,
+        query=query,
+        paper_id=paper_id,
+        paper_ids=paper_ids,
+        source_type=source_type,
+        limit=recall_limit,
+    )
     semantic_warning: str | None = None
     semantic_result: dict[str, Any] | None = None
     try:
-        semantic_result = await _semantic_search_knowledge_embeddings(conn, query=query, paper_id=paper_id, paper_ids=paper_ids, source_type=source_type, limit=safe_limit * 2)
+        semantic_result = await _semantic_search_knowledge_embeddings(
+            conn,
+            query=query,
+            paper_id=paper_id,
+            paper_ids=paper_ids,
+            source_type=source_type,
+            limit=recall_limit,
+        )
     except HTTPException as exc:
         semantic_warning = str(exc.detail)
     except Exception as exc:
         semantic_warning = str(exc)
-    merged: dict[int, dict[str, Any]] = {}
-    max_keyword_score = max([int(item.get("score") or 0) for item in keyword_result.get("items", [])] or [1])
-    for item in keyword_result.get("items", []):
-        next_item = dict(item)
-        keyword_score = int(next_item.get("score") or 0)
-        next_item["keywordScore"] = keyword_score
-        next_item["hybridScore"] = round((keyword_score / max_keyword_score) * 0.45, 6)
-        merged[int(next_item["id"])] = next_item
-    for item in (semantic_result or {}).get("items", []):
-        item_id = int(item["id"])
-        next_item = merged.get(item_id, dict(item))
-        semantic_score = float(item.get("semanticScore") or 0)
-        next_item["semanticScore"] = semantic_score
-        next_item["hybridScore"] = round(float(next_item.get("hybridScore") or 0) + semantic_score * 0.55, 6)
-        if item.get("snippet") and not next_item.get("snippet"):
-            next_item["snippet"] = item["snippet"]
-        merged[item_id] = next_item
-    items = sorted(
-        merged.values(),
-        key=lambda item: (-float(item.get("hybridScore") or 0), -float(item.get("semanticScore") or 0), -float(item.get("keywordScore") or 0), int(item.get("id") or 0)),
+
+    multi_paper = paper_id is None and (paper_ids is None or len(paper_ids) > 1)
+    rrf_pool_limit = (
+        min(40, max(safe_limit * 3, int(emb_settings.get("rerankerTopN") or 8) * 3, 24))
+        if rerank_active
+        else safe_limit
     )
+    items = rrf_fuse_and_rank(
+        keyword_result.get("items", []),
+        (semantic_result or {}).get("items", []),
+        source_type=source_type,
+        limit=rrf_pool_limit,
+        multi_paper=multi_paper,
+        max_per_paper=5 if rerank_active else 3,
+    )
+    rerank_meta: dict[str, Any] = {
+        "enabled": bool(emb_settings.get("rerankerEnabled")),
+        "applied": False,
+        "model": emb_settings.get("rerankerModel") or "",
+        "candidateCount": len(items),
+        "warning": None,
+    }
+    if rerank_active and len(items) > 1:
+        items, rerank_meta = await _rerank_knowledge_items(
+            conn,
+            query=query,
+            items=items,
+            source_type=source_type,
+            limit=safe_limit,
+            multi_paper=multi_paper,
+            max_per_paper=3,
+            settings=emb_settings,
+        )
+    else:
+        items = items[:safe_limit]
+
     return {
         "query": query,
         "total": len(items),
@@ -6092,8 +6431,94 @@ async def _hybrid_search_knowledge_chunks(
         "status": _knowledge_chunk_status(conn, paper_id=paper_id, paper_ids=paper_ids),
         "embedding": _knowledge_embedding_status(conn, paper_id=paper_id, paper_ids=paper_ids),
         "semanticWarning": semantic_warning,
-        "items": items[:safe_limit],
+        "rerank": rerank_meta,
+        "items": items,
     }
+
+
+async def _request_rerank_scores(
+    settings: dict[str, Any],
+    query: str,
+    documents: list[str],
+    *,
+    top_n: int | None = None,
+) -> list[tuple[int, float]]:
+    if not documents:
+        return []
+    url = _join_embedding_url(settings.get("rerankerBaseUrl") or "", settings.get("rerankerPath") or "/rerank")
+    payload: dict[str, Any] = {
+        "model": settings.get("rerankerModel") or "",
+        "query": str(query or "").strip(),
+        "documents": documents,
+    }
+    if top_n is not None and top_n > 0:
+        payload["top_n"] = min(int(top_n), len(documents))
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    api_key = _resolve_reranker_api_key(settings)
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=8.0, read=30.0, write=30.0, pool=10.0),
+            trust_env=False,
+        ) as client:
+            response = await client.post(url, headers=headers, json=payload)
+    except httpx.RequestError as exc:
+        raise HTTPException(status_code=400, detail=f"无法连接 Reranker 服务：{_format_httpx_request_error(exc)}") from exc
+    if response.status_code >= 400:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Reranker API failed: HTTP {response.status_code} {_safe_error_preview(response.text)}",
+        )
+    try:
+        data = response.json()
+        return parse_rerank_response(data, len(documents))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Reranker 响应解析失败：{_safe_error_preview(str(exc))}") from exc
+
+
+async def _rerank_knowledge_items(
+    conn: Any,
+    *,
+    query: str,
+    items: list[dict[str, Any]],
+    source_type: str | None = "all",
+    limit: int = 8,
+    multi_paper: bool = True,
+    max_per_paper: int = 3,
+    settings: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    resolved = settings or _normalize_embedding_settings(
+        load_settings_with_secrets(conn, "embedding", DEFAULT_EMBEDDING_SETTINGS)
+    )
+    meta: dict[str, Any] = {
+        "enabled": bool(resolved.get("rerankerEnabled")),
+        "applied": False,
+        "model": resolved.get("rerankerModel") or "",
+        "candidateCount": len(items),
+        "warning": None,
+    }
+    if _reranker_configuration_error(resolved) is not None or len(items) <= 1:
+        return items[:limit], meta
+
+    docs = [build_rerank_document_text(item) for item in items]
+    try:
+        scores = await _request_rerank_scores(resolved, query, docs, top_n=len(docs))
+        reranked = apply_rerank_scores(
+            items,
+            scores,
+            source_type=source_type,
+            limit=limit,
+            multi_paper=multi_paper,
+            max_per_paper=max_per_paper,
+        )
+        meta["applied"] = True
+        return reranked, meta
+    except HTTPException as exc:
+        meta["warning"] = str(exc.detail)
+    except Exception as exc:
+        meta["warning"] = _safe_error_preview(str(exc))
+    return items[:limit], meta
 
 
 def _knowledge_embedding_search_rows(
@@ -6108,7 +6533,7 @@ def _knowledge_embedding_search_rows(
         "ke.model = ?",
         "ke.status = 'ready'",
         "ke.content_hash = kc.content_hash",
-        "ke.vector_json IS NOT NULL",
+        "(ke.vector_blob IS NOT NULL OR ke.vector_json IS NOT NULL)",
     ]
     params: list[Any] = [settings["embeddingProvider"], settings["embeddingModel"]]
     scope_sql, scope_params = _paper_scope_condition("kc", paper_id=paper_id, paper_ids=paper_ids)
@@ -6126,6 +6551,7 @@ def _knowledge_embedding_search_rows(
             kc.*,
             p.title AS paper_title,
             pf.original_name AS file_name,
+            ke.vector_blob AS vector_blob,
             ke.vector_json AS vector_json
         FROM knowledge_embeddings ke
         JOIN knowledge_chunks kc ON kc.id = ke.chunk_id
@@ -6133,7 +6559,6 @@ def _knowledge_embedding_search_rows(
         LEFT JOIN paper_files pf ON pf.id = kc.file_id
         {where_sql}
         ORDER BY kc.updated_at DESC, kc.id DESC
-        LIMIT 3000
         """,
         params,
     ).fetchall()
@@ -6168,12 +6593,14 @@ def _knowledge_embedding_candidates(
     paper_id: int | None = None,
     limit: int = 50,
     force: bool = False,
+    paper_ids: list[int] | None = None,
 ) -> list[Any]:
     conditions: list[str] = []
     params: list[Any] = []
-    if paper_id:
-        conditions.append("kc.paper_id = ?")
-        params.append(paper_id)
+    scope_sql, scope_params = _paper_scope_condition("kc", paper_id=paper_id, paper_ids=paper_ids)
+    if scope_sql:
+        conditions.append(scope_sql)
+        params.extend(scope_params)
     if not force:
         conditions.append(
             """
@@ -6207,12 +6634,14 @@ def _knowledge_embedding_candidate_count(
     settings: dict[str, Any],
     paper_id: int | None = None,
     force: bool = False,
+    paper_ids: list[int] | None = None,
 ) -> int:
     conditions: list[str] = []
     params: list[Any] = []
-    if paper_id:
-        conditions.append("kc.paper_id = ?")
-        params.append(paper_id)
+    scope_sql, scope_params = _paper_scope_condition("kc", paper_id=paper_id, paper_ids=paper_ids)
+    if scope_sql:
+        conditions.append(scope_sql)
+        params.extend(scope_params)
     if not force:
         conditions.append(
             """
@@ -6240,7 +6669,10 @@ async def _request_embedding_vectors(settings: dict[str, Any], inputs: list[str]
         return [_local_embedding_vector(str(text or ""), dimension) for text in inputs]
     if provider == "ollama":
         url = _join_embedding_url(settings.get("embeddingBaseUrl") or "http://127.0.0.1:11434", "/api/embed")
-        payload = {"model": settings["embeddingModel"], "input": inputs}
+        payload: dict[str, Any] = {"model": settings["embeddingModel"], "input": inputs}
+        dim = int(settings.get("embeddingDimension") or 0)
+        if "qwen3-embedding" in str(settings.get("embeddingModel") or "").casefold() and 16 <= dim <= 4096:
+            payload["dimensions"] = dim
         headers: dict[str, str] = {"Content-Type": "application/json"}
     else:
         url = _join_embedding_url(settings.get("embeddingBaseUrl") or "https://api.openai.com/v1", settings.get("embeddingPath") or "/embeddings")
@@ -6249,7 +6681,10 @@ async def _request_embedding_vectors(settings: dict[str, Any], inputs: list[str]
         if settings.get("embeddingApiKey"):
             headers["Authorization"] = f"Bearer {settings['embeddingApiKey']}"
     try:
-        async with httpx.AsyncClient(timeout=60, trust_env=False) as client:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=8.0, read=60.0, write=30.0, pool=10.0),
+            trust_env=False,
+        ) as client:
             response = await client.post(url, headers=headers, json=payload)
     except FileNotFoundError as exc:
         raise HTTPException(
@@ -6257,7 +6692,7 @@ async def _request_embedding_vectors(settings: dict[str, Any], inputs: list[str]
             detail="Embedding 请求所需的本地 Python 环境文件不存在。若项目目录刚移动过，请使用当前项目的 .venv/bin/python -m uvicorn 重启后端。",
         ) from exc
     except httpx.RequestError as exc:
-        raise HTTPException(status_code=400, detail=f"无法连接 Embedding 服务：{_safe_error_preview(str(exc))}") from exc
+        raise HTTPException(status_code=400, detail=f"无法连接 Embedding 服务：{_format_httpx_request_error(exc)}") from exc
     if response.status_code >= 400:
         raise HTTPException(status_code=400, detail=f"Embedding API failed: HTTP {response.status_code} {_safe_error_preview(response.text)}")
     data = response.json()
@@ -6326,15 +6761,17 @@ def _upsert_knowledge_embedding(
     error: str | None,
 ) -> None:
     now = now_iso()
+    vector_blob = encode_vector_blob(vector) if vector is not None else None
     conn.execute(
         """
         INSERT INTO knowledge_embeddings(
-            chunk_id, provider, model, dimension, vector_json, content_hash,
+            chunk_id, provider, model, dimension, vector_json, vector_blob, content_hash,
             status, error, created_at, updated_at
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES(?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(chunk_id, provider, model) DO UPDATE SET
             dimension = excluded.dimension,
             vector_json = excluded.vector_json,
+            vector_blob = excluded.vector_blob,
             content_hash = excluded.content_hash,
             status = excluded.status,
             error = excluded.error,
@@ -6345,7 +6782,7 @@ def _upsert_knowledge_embedding(
             settings["embeddingProvider"],
             settings["embeddingModel"],
             len(vector) if vector else settings["embeddingDimension"],
-            json_dump(vector) if vector is not None else None,
+            vector_blob,
             row["content_hash"],
             status,
             error,
@@ -6424,6 +6861,7 @@ def _list_knowledge_chunks(
 
 def _knowledge_chunk_to_api(row: Any) -> dict[str, Any]:
     metadata = json_load(row["metadata_json"], {})
+    keys = set(row.keys())
     return {
         "id": row["id"],
         "paperId": row["paper_id"],
@@ -6434,6 +6872,8 @@ def _knowledge_chunk_to_api(row: Any) -> dict[str, Any]:
         "fileId": row["file_id"],
         "fileName": row["file_name"],
         "pageNumber": row["page_number"],
+        "pageEnd": row["page_end"] if "page_end" in keys else metadata.get("pageEnd"),
+        "sectionTitle": row["section_title"] if "section_title" in keys else metadata.get("sectionTitle"),
         "title": row["title"],
         "content": row["content"],
         "contentHash": row["content_hash"],
@@ -6454,58 +6894,84 @@ def _search_knowledge_chunks(
 ) -> dict[str, Any]:
     safe_limit = max(1, min(int(limit or 20), 80))
     terms = _knowledge_search_terms(query)
-    conditions: list[str] = []
-    params: list[Any] = []
     scope_sql, scope_params = _paper_scope_condition("kc", paper_id=paper_id, paper_ids=paper_ids)
-    if scope_sql:
-        conditions.append(scope_sql)
-        params.extend(scope_params)
     normalized_source_type = (source_type or "").strip().lower()
-    if normalized_source_type and normalized_source_type != "all":
-        conditions.append("kc.source_type = ?")
-        params.append(normalized_source_type)
-    if terms:
-        term_conditions = []
-        for term in terms:
-            like_term = f"%{term.casefold()}%"
-            term_conditions.append(
-                """
-                (
-                    LOWER(kc.title) LIKE ?
-                    OR LOWER(kc.content) LIKE ?
-                    OR LOWER(p.title) LIKE ?
-                    OR LOWER(COALESCE(pf.original_name, '')) LIKE ?
-                )
-                """
-            )
-            params.extend([like_term, like_term, like_term, like_term])
-        conditions.append(f"({' OR '.join(term_conditions)})")
-    where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-    rows = conn.execute(
-        f"""
-        SELECT
-            kc.*,
-            p.title AS paper_title,
-            pf.original_name AS file_name
-        FROM knowledge_chunks kc
-        JOIN papers p ON p.id = kc.paper_id
-        LEFT JOIN paper_files pf ON pf.id = kc.file_id
-        {where_sql}
-        ORDER BY kc.updated_at DESC, kc.id DESC
-        LIMIT 500
-        """,
-        params,
-    ).fetchall()
-    scored: list[dict[str, Any]] = []
-    for row in rows:
+
+    scored_by_id: dict[int, dict[str, Any]] = {}
+    fts_hits = search_knowledge_fts_rows(
+        conn,
+        query=query,
+        scope_sql=scope_sql,
+        scope_params=scope_params,
+        source_type=normalized_source_type,
+        limit=max(safe_limit * 3, 40),
+    )
+    for row, bm25_rank in fts_hits:
         item = _knowledge_chunk_to_api(row)
-        score = _knowledge_chunk_score(item, query, terms)
-        if score <= 0:
-            continue
-        item["score"] = score
+        lex_score = _knowledge_chunk_score(item, query, terms)
+        bm25_score = max(1, round(-bm25_rank * 10) + 1)
+        item["score"] = bm25_score + lex_score
         item["snippet"] = _knowledge_chunk_snippet(item, query, terms)
-        scored.append(item)
-    scored.sort(key=lambda item: (-int(item.get("score") or 0), str(item.get("updatedAt") or ""), int(item.get("id") or 0)))
+        scored_by_id[int(item["id"])] = item
+
+    # Supplement / fallback with LIKE search for partial substrings or SQLite builds without FTS5
+    if len(scored_by_id) < safe_limit:
+        conditions: list[str] = []
+        params: list[Any] = []
+        if scope_sql:
+            conditions.append(scope_sql)
+            params.extend(scope_params)
+        if normalized_source_type and normalized_source_type != "all":
+            conditions.append("kc.source_type = ?")
+            params.append(normalized_source_type)
+        if terms:
+            term_conditions = []
+            for term in terms:
+                like_term = f"%{term.casefold()}%"
+                term_conditions.append(
+                    """
+                    (
+                        LOWER(kc.title) LIKE ?
+                        OR LOWER(kc.content) LIKE ?
+                        OR LOWER(p.title) LIKE ?
+                        OR LOWER(COALESCE(pf.original_name, '')) LIKE ?
+                    )
+                    """
+                )
+                params.extend([like_term, like_term, like_term, like_term])
+            conditions.append(f"({' OR '.join(term_conditions)})")
+        where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        rows = conn.execute(
+            f"""
+            SELECT
+                kc.*,
+                p.title AS paper_title,
+                pf.original_name AS file_name
+            FROM knowledge_chunks kc
+            JOIN papers p ON p.id = kc.paper_id
+            LEFT JOIN paper_files pf ON pf.id = kc.file_id
+            {where_sql}
+            ORDER BY kc.updated_at DESC, kc.id DESC
+            LIMIT 500
+            """,
+            params,
+        ).fetchall()
+        for row in rows:
+            item = _knowledge_chunk_to_api(row)
+            item_id = int(item["id"])
+            if item_id in scored_by_id:
+                continue
+            score = _knowledge_chunk_score(item, query, terms)
+            if score <= 0:
+                continue
+            item["score"] = score
+            item["snippet"] = _knowledge_chunk_snippet(item, query, terms)
+            scored_by_id[item_id] = item
+
+    scored = sorted(
+        scored_by_id.values(),
+        key=lambda item: (-int(item.get("score") or 0), str(item.get("updatedAt") or ""), int(item.get("id") or 0)),
+    )
     return {
         "query": query,
         "total": len(scored),
@@ -6519,7 +6985,14 @@ def _knowledge_search_terms(query: str) -> list[str]:
     normalized = re.sub(r"\s+", " ", query or "").strip()
     if not normalized:
         return []
-    terms = [term for term in re.findall(r"[\w\u4e00-\u9fff]+", normalized, flags=re.UNICODE) if term]
+    raw_terms = [term for term in re.findall(r"[\w\u4e00-\u9fff]+", normalized, flags=re.UNICODE) if term]
+    terms: list[str] = []
+    for term in raw_terms:
+        terms.append(term)
+        # Also include CJK 2-char terms so multi-concept Chinese queries score all matching chunks
+        if re.fullmatch(r"[\u4e00-\u9fff]{3,}", term):
+            for idx in range(len(term) - 1):
+                terms.append(term[idx : idx + 2])
     if normalized not in terms:
         terms.insert(0, normalized)
     seen: set[str] = set()
@@ -6530,7 +7003,7 @@ def _knowledge_search_terms(query: str) -> list[str]:
             continue
         seen.add(key)
         unique_terms.append(term)
-    return unique_terms[:8]
+    return unique_terms[:14]
 
 
 def _knowledge_chunk_score(item: dict[str, Any], query: str, terms: list[str]) -> int:
@@ -6539,17 +7012,23 @@ def _knowledge_chunk_score(item: dict[str, Any], query: str, terms: list[str]) -
     paper_title = str(item.get("paperTitle") or "")
     file_name = str(item.get("fileName") or "")
     score = _context_match_score(content, query.casefold()) * 8
-    score += _context_match_score(title, query.casefold()) * 12
-    score += _context_match_score(paper_title, query.casefold()) * 10
+    score += _context_match_score(title, query.casefold()) * 8
+    score += _context_match_score(paper_title, query.casefold()) * 6
     score += _context_match_score(file_name, query.casefold()) * 4
+    distinct_body_hits = 0
     for term in terms:
         lowered = term.casefold()
         if lowered == query.casefold():
             continue
-        score += _context_match_score(content, lowered) * 2
-        score += _context_match_score(title, lowered) * 5
-        score += _context_match_score(paper_title, lowered) * 4
-        score += _context_match_score(file_name, lowered) * 2
+        content_hits = _context_match_score(content, lowered)
+        title_hits = _context_match_score(title, lowered)
+        if content_hits > 0 or title_hits > 0:
+            distinct_body_hits += 1
+        score += min(content_hits, 4) * 3
+        score += min(title_hits, 2) * 3
+        score += min(_context_match_score(paper_title, lowered), 2) * 2
+        score += min(_context_match_score(file_name, lowered), 2) * 1
+    score += distinct_body_hits * 8
     return score
 
 
@@ -6667,6 +7146,93 @@ def _ensure_fresh_knowledge_chunks(conn: Any) -> bool:
     return True
 
 
+def _ensure_knowledge_fresh_lightweight(conn: Any, paper_ids: list[int] | None = None) -> list[int]:
+    """O(N_papers) SQL check that rebuilds only papers missing chunks or with newer source timestamps."""
+    if not _knowledge_mode_enabled(conn):
+        return []
+    conn.execute("DELETE FROM knowledge_chunks WHERE paper_id NOT IN (SELECT id FROM papers)")
+
+    scope_sql = ""
+    params: list[Any] = []
+    if paper_ids is not None:
+        ids = _unique_int_ids(paper_ids)
+        if not ids:
+            return []
+        scope_sql = f"AND p.id IN ({','.join('?' for _ in ids)})"
+        params.extend(ids)
+
+    dirty_rows = conn.execute(
+        f"""
+        SELECT p.id
+        FROM papers p
+        LEFT JOIN (
+            SELECT paper_id, MAX(updated_at) AS max_kc_at
+            FROM knowledge_chunks
+            GROUP BY paper_id
+        ) kc_agg ON kc_agg.paper_id = p.id
+        WHERE (
+            kc_agg.max_kc_at IS NULL
+            OR p.updated_at > kc_agg.max_kc_at
+            OR EXISTS (SELECT 1 FROM paper_files pf WHERE pf.paper_id = p.id AND pf.updated_at > kc_agg.max_kc_at)
+            OR EXISTS (SELECT 1 FROM paper_sections ps WHERE ps.paper_id = p.id AND ps.updated_at > kc_agg.max_kc_at)
+            OR EXISTS (SELECT 1 FROM annotations a WHERE a.paper_id = p.id AND a.updated_at > kc_agg.max_kc_at)
+            OR EXISTS (SELECT 1 FROM reading_reports r WHERE r.paper_id = p.id AND r.updated_at > kc_agg.max_kc_at)
+        )
+        {scope_sql}
+        ORDER BY p.id ASC
+        """,
+        params,
+    ).fetchall()
+    refreshed: list[int] = []
+    for row in dirty_rows:
+        pid = int(row["id"])
+        _rebuild_knowledge_chunks(conn, paper_id=pid)
+        refreshed.append(pid)
+    ensure_knowledge_fts_synced(conn)
+    return refreshed
+
+
+def _should_auto_embed_paper(conn: Any) -> bool:
+    if not _knowledge_mode_enabled(conn):
+        return False
+    settings = _normalize_embedding_settings(load_settings_with_secrets(conn, "embedding", DEFAULT_EMBEDDING_SETTINGS))
+    if _embedding_configuration_error(settings) is not None:
+        return False
+    mode = str(settings.get("embeddingAutoIndex") or "local_only")
+    if mode == "off":
+        return False
+    if mode == "always":
+        return True
+    return settings.get("embeddingProvider") in {"ollama", "local"}
+
+
+async def _maybe_auto_embed_paper(paper_id: int, limit: int = 80) -> None:
+    try:
+        with connect() as conn:
+            if not _should_auto_embed_paper(conn):
+                return
+            await _rebuild_knowledge_embeddings(conn, paper_id=paper_id, limit=limit)
+    except Exception:
+        pass
+
+
+def _schedule_paper_knowledge_sync(
+    conn: Any,
+    paper_id: int,
+    background_tasks: BackgroundTasks | None = None,
+    *,
+    sections_created: int = 0,
+    rebuild_sections: bool = False,
+) -> dict[str, Any]:
+    if rebuild_sections:
+        result = _refresh_paper_after_pdf(conn, paper_id)
+    else:
+        result = _refresh_paper_knowledge_chunks_if_enabled(conn, paper_id, sections_created=sections_created)
+    if background_tasks is not None and _should_auto_embed_paper(conn):
+        background_tasks.add_task(_maybe_auto_embed_paper, paper_id)
+    return result
+
+
 def _paper_ids_matching_library_scope(
     conn: Any,
     *,
@@ -6728,6 +7294,49 @@ def _refresh_paper_knowledge_chunks_if_enabled(conn: Any, paper_id: int, section
     }
 
 
+def _load_paper_chunk_context_map(conn: Any, paper_id: int | None = None) -> dict[int, dict[str, Any]]:
+    where = "WHERE id = ?" if paper_id is not None else ""
+    params: tuple[Any, ...] = (paper_id,) if paper_id is not None else ()
+    paper_rows = conn.execute(f"SELECT id, title, year FROM papers {where}", params).fetchall()
+    ctx: dict[int, dict[str, Any]] = {
+        int(r["id"]): {"title": r["title"] or "", "year": r["year"] or "", "sections": []}
+        for r in paper_rows
+    }
+    sec_where, sec_params = _paper_filter_clause("ps", paper_id)
+    sec_rows = conn.execute(
+        f"SELECT paper_id, file_id, title, page_start, page_end FROM paper_sections ps {sec_where} ORDER BY ps.section_order, ps.id",
+        sec_params,
+    ).fetchall()
+    for sr in sec_rows:
+        pid = int(sr["paper_id"])
+        if pid in ctx and sr["title"] and sr["title"] != "正文":
+            ctx[pid]["sections"].append(
+                {
+                    "fileId": sr["file_id"],
+                    "title": str(sr["title"]),
+                    "pageStart": sr["page_start"],
+                    "pageEnd": sr["page_end"],
+                }
+            )
+    return ctx
+
+
+def _section_title_for_page(sections: list[dict[str, Any]], file_id: int | None, page_num: int | None) -> str | None:
+    if not sections or not page_num:
+        return None
+    best: str | None = None
+    for sec in sections:
+        if file_id and sec.get("fileId") and int(sec["fileId"]) != int(file_id):
+            continue
+        p_start = sec.get("pageStart")
+        p_end = sec.get("pageEnd") or p_start
+        if p_start is None:
+            continue
+        if int(p_start) <= int(page_num) <= int(p_end):
+            best = str(sec["title"])
+    return best
+
+
 def _rebuild_knowledge_chunks(conn: Any, paper_id: int | None = None) -> int:
     where_sql = "WHERE paper_id = ?" if paper_id is not None else ""
     where_params: tuple[Any, ...] = (paper_id,) if paper_id is not None else ()
@@ -6739,19 +7348,21 @@ def _rebuild_knowledge_chunks(conn: Any, paper_id: int | None = None) -> int:
         (int(r["paper_id"]), str(r["source_type"]), int(r["source_id"]), int(r["chunk_index"])): int(r["id"])
         for r in existing_rows
     }
+    paper_ctx = _load_paper_chunk_context_map(conn, paper_id=paper_id)
     seen_keys: set[tuple[int, str, int, int]] = set()
     total = 0
-    total += _build_metadata_chunks(conn, paper_id, seen_keys=seen_keys)
-    total += _build_text_chunks(conn, paper_id, seen_keys=seen_keys)
-    total += _build_section_chunks(conn, paper_id, seen_keys=seen_keys)
-    total += _build_annotation_chunks(conn, paper_id, seen_keys=seen_keys)
-    total += _build_report_chunks(conn, paper_id, seen_keys=seen_keys)
+    total += _build_metadata_chunks(conn, paper_id, seen_keys=seen_keys, paper_ctx=paper_ctx)
+    total += _build_text_chunks(conn, paper_id, seen_keys=seen_keys, paper_ctx=paper_ctx)
+    total += _build_section_chunks(conn, paper_id, seen_keys=seen_keys, paper_ctx=paper_ctx)
+    total += _build_annotation_chunks(conn, paper_id, seen_keys=seen_keys, paper_ctx=paper_ctx)
+    total += _build_report_chunks(conn, paper_id, seen_keys=seen_keys, paper_ctx=paper_ctx)
 
     orphan_ids = [cid for key, cid in existing_keys.items() if key not in seen_keys]
     for offset in range(0, len(orphan_ids), 400):
         batch = orphan_ids[offset : offset + 400]
         placeholders = ",".join("?" for _ in batch)
         conn.execute(f"DELETE FROM knowledge_chunks WHERE id IN ({placeholders})", batch)
+    sync_knowledge_fts_paper(conn, paper_id=paper_id)
     return total
 
 
@@ -6766,6 +7377,7 @@ def _build_metadata_chunks(
     paper_id: int | None = None,
     *,
     seen_keys: set[tuple[int, str, int, int]] | None = None,
+    paper_ctx: dict[int, dict[str, Any]] | None = None,
 ) -> int:
     where = "WHERE p.id = ?" if paper_id is not None else ""
     params: tuple[Any, ...] = (paper_id,) if paper_id is not None else ()
@@ -6774,6 +7386,11 @@ def _build_metadata_chunks(
     for row in rows:
         paper = _paper_summary(conn, row)
         content = _paper_metadata_search_text(paper)
+        header = build_contextual_header(
+            paper_title=paper.get("title"),
+            year=paper.get("year"),
+            source_type="metadata",
+        )
         if _insert_knowledge_chunk(
             conn,
             paper_id=int(paper["id"]),
@@ -6782,6 +7399,7 @@ def _build_metadata_chunks(
             chunk_index=0,
             title=paper.get("title") or "Metadata",
             content=content,
+            search_text=compose_search_text(header, content),
             metadata={
                 "authors": paper.get("authors") or [],
                 "tags": paper.get("tags") or [],
@@ -6805,6 +7423,7 @@ def _build_text_chunks(
     paper_id: int | None = None,
     *,
     seen_keys: set[tuple[int, str, int, int]] | None = None,
+    paper_ctx: dict[int, dict[str, Any]] | None = None,
 ) -> int:
     where, params = _paper_filter_clause("pf", paper_id)
     rows = conn.execute(
@@ -6822,24 +7441,46 @@ def _build_text_chunks(
         parsed_text = str(data.get("parsed_text") or "")
         if not parsed_text.strip():
             continue
+        pid = int(data["paper_id"])
+        p_info = (paper_ctx or {}).get(pid, {})
         file_name = data.get("original_name") or Path(data.get("path") or "").name or "PDF text"
-        chunks = _split_knowledge_text(parsed_text, KNOWLEDGE_CHUNK_SIZE, KNOWLEDGE_CHUNK_OVERLAP)
+        chunks = split_knowledge_text_page_aware(
+            parsed_text,
+            data.get("page_count"),
+            max_chars=KNOWLEDGE_CHUNK_SIZE,
+            overlap=KNOWLEDGE_CHUNK_OVERLAP,
+        )
         for chunk_index, chunk in enumerate(chunks):
-            page_number = _estimate_chunk_page(chunk["start"], len(parsed_text), data.get("page_count"))
+            page_start = chunk.get("pageStart")
+            page_end = chunk.get("pageEnd") or page_start
+            section_title = _section_title_for_page(p_info.get("sections") or [], data.get("id"), page_start)
+            header = build_contextual_header(
+                paper_title=p_info.get("title"),
+                year=p_info.get("year"),
+                section_title=section_title,
+                source_type="text",
+                page_start=page_start,
+                page_end=page_end,
+            )
             if _insert_knowledge_chunk(
                 conn,
-                paper_id=int(data["paper_id"]),
+                paper_id=pid,
                 source_type="text",
                 source_id=int(data["id"]),
                 chunk_index=chunk_index,
                 file_id=data.get("id"),
-                page_number=page_number,
+                page_number=page_start,
+                page_end=page_end,
+                section_title=section_title,
                 title=file_name,
                 content=chunk["content"],
+                search_text=compose_search_text(header, chunk["content"]),
                 metadata={
                     "fileName": file_name,
                     "path": data.get("path"),
                     "pageCount": data.get("page_count"),
+                    "pageEnd": page_end,
+                    "sectionTitle": section_title,
                     "parseStatus": data.get("parse_status"),
                     "startChar": chunk["start"],
                     "endChar": chunk["end"],
@@ -6857,6 +7498,7 @@ def _build_section_chunks(
     paper_id: int | None = None,
     *,
     seen_keys: set[tuple[int, str, int, int]] | None = None,
+    paper_ctx: dict[int, dict[str, Any]] | None = None,
 ) -> int:
     where, params = _paper_filter_clause("ps", paper_id)
     rows = conn.execute(
@@ -6872,25 +7514,39 @@ def _build_section_chunks(
     total = 0
     for row in rows:
         data = row_to_dict(row)
+        pid = int(data["paper_id"])
+        p_info = (paper_ctx or {}).get(pid, {})
         title = data.get("title") or "Paper section"
         body = str(data.get("text") or "").strip()
         content = f"{title}\n\n{body}" if body else title
         chunks = _split_knowledge_text(content, KNOWLEDGE_CHUNK_SIZE, KNOWLEDGE_CHUNK_OVERLAP)
         for chunk_index, chunk in enumerate(chunks):
+            header = build_contextual_header(
+                paper_title=p_info.get("title"),
+                year=p_info.get("year"),
+                section_title=title,
+                source_type="section",
+                page_start=data.get("page_start"),
+                page_end=data.get("page_end"),
+            )
             if _insert_knowledge_chunk(
                 conn,
-                paper_id=int(data["paper_id"]),
+                paper_id=pid,
                 source_type="section",
                 source_id=int(data["id"]),
                 chunk_index=chunk_index,
                 file_id=data.get("file_id"),
                 page_number=data.get("page_start"),
+                page_end=data.get("page_end"),
+                section_title=title,
                 title=title,
                 content=chunk["content"],
+                search_text=compose_search_text(header, chunk["content"]),
                 metadata={
                     "fileName": data.get("file_name") or Path(data.get("file_path") or "").name,
                     "pageStart": data.get("page_start"),
                     "pageEnd": data.get("page_end"),
+                    "sectionTitle": title,
                     "level": data.get("level"),
                     "order": data.get("section_order"),
                     "source": data.get("source"),
@@ -6909,24 +7565,35 @@ def _build_annotation_chunks(
     paper_id: int | None = None,
     *,
     seen_keys: set[tuple[int, str, int, int]] | None = None,
+    paper_ctx: dict[int, dict[str, Any]] | None = None,
 ) -> int:
     where, params = _paper_filter_clause("a", paper_id)
     rows = conn.execute(f"SELECT a.* FROM annotations a {where} ORDER BY a.paper_id, a.id", params).fetchall()
     total = 0
     for row in rows:
         data = _annotation(row)
+        pid = int(data["paper_id"])
+        p_info = (paper_ctx or {}).get(pid, {})
         content = _annotation_chunk_content(data)
         page_number = data.get("page_number") or _annotation_page_from_position(data.get("position"))
+        header = build_contextual_header(
+            paper_title=p_info.get("title"),
+            year=p_info.get("year"),
+            source_type="annotation",
+            page_start=page_number,
+        )
         if _insert_knowledge_chunk(
             conn,
-            paper_id=int(data["paper_id"]),
+            paper_id=pid,
             source_type="annotation",
             source_id=int(data["id"]),
             chunk_index=0,
             file_id=data.get("file_id"),
             page_number=page_number,
+            page_end=page_number,
             title="Annotation",
             content=content,
+            search_text=compose_search_text(header, content),
             metadata={
                 "color": data.get("color"),
                 "position": data.get("position"),
@@ -6945,23 +7612,33 @@ def _build_report_chunks(
     paper_id: int | None = None,
     *,
     seen_keys: set[tuple[int, str, int, int]] | None = None,
+    paper_ctx: dict[int, dict[str, Any]] | None = None,
 ) -> int:
     where, params = _paper_filter_clause("r", paper_id)
     rows = conn.execute(f"SELECT r.* FROM reading_reports r {where} ORDER BY r.paper_id, r.id", params).fetchall()
     total = 0
     for row in rows:
         data = row_to_dict(row)
+        pid = int(data["paper_id"])
+        p_info = (paper_ctx or {}).get(pid, {})
         title = _report_kind_label(data.get("kind"))
         chunks = _split_knowledge_text(data.get("content") or "", KNOWLEDGE_CHUNK_SIZE, KNOWLEDGE_CHUNK_OVERLAP)
         for chunk_index, chunk in enumerate(chunks):
+            header = build_contextual_header(
+                paper_title=p_info.get("title"),
+                year=p_info.get("year"),
+                section_title=title,
+                source_type="report",
+            )
             if _insert_knowledge_chunk(
                 conn,
-                paper_id=int(data["paper_id"]),
+                paper_id=pid,
                 source_type="report",
                 source_id=int(data["id"]),
                 chunk_index=chunk_index,
                 title=title,
                 content=chunk["content"],
+                search_text=compose_search_text(header, chunk["content"]),
                 metadata={
                     "kind": data.get("kind"),
                     "status": data.get("status"),
@@ -6987,8 +7664,11 @@ def _insert_knowledge_chunk(
     chunk_index: int,
     title: str,
     content: str,
+    search_text: str | None = None,
     file_id: int | None = None,
     page_number: int | None = None,
+    page_end: int | None = None,
+    section_title: str | None = None,
     metadata: dict[str, Any] | None = None,
     source_updated_at: str | None = None,
     seen_keys: set[tuple[int, str, int, int]] | None = None,
@@ -6996,20 +7676,24 @@ def _insert_knowledge_chunk(
     normalized = _normalize_chunk_content(content)
     if not normalized:
         return False
+    effective_search_text = (search_text or "").strip() or normalized
     if seen_keys is not None:
         seen_keys.add((paper_id, source_type, source_id, chunk_index))
     now = now_iso()
     conn.execute(
         """
         INSERT INTO knowledge_chunks(
-            paper_id, source_type, source_id, chunk_index, file_id, page_number,
-            title, content, content_hash, metadata_json, source_updated_at, created_at, updated_at
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            paper_id, source_type, source_id, chunk_index, file_id, page_number, page_end, section_title,
+            title, content, search_text, content_hash, metadata_json, source_updated_at, created_at, updated_at
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(paper_id, source_type, source_id, chunk_index) DO UPDATE SET
             file_id = excluded.file_id,
             page_number = excluded.page_number,
+            page_end = excluded.page_end,
+            section_title = excluded.section_title,
             title = excluded.title,
             content = excluded.content,
+            search_text = excluded.search_text,
             content_hash = excluded.content_hash,
             metadata_json = excluded.metadata_json,
             source_updated_at = excluded.source_updated_at,
@@ -7022,9 +7706,12 @@ def _insert_knowledge_chunk(
             chunk_index,
             file_id,
             page_number,
+            page_end,
+            section_title,
             title or "",
             normalized,
-            hashlib.sha256(normalized.encode("utf-8")).hexdigest(),
+            effective_search_text,
+            hashlib.sha256(effective_search_text.encode("utf-8")).hexdigest(),
             json_dump(metadata or {}),
             source_updated_at,
             now,
@@ -7046,53 +7733,15 @@ def _annotation_chunk_content(annotation: dict[str, Any]) -> str:
 
 
 def _split_knowledge_text(text: str, max_chars: int = KNOWLEDGE_CHUNK_SIZE, overlap: int = KNOWLEDGE_CHUNK_OVERLAP) -> list[dict[str, Any]]:
-    normalized = _normalize_chunk_content(text)
-    if not normalized:
-        return []
-    if len(normalized) <= max_chars:
-        return [{"content": normalized, "start": 0, "end": len(normalized)}]
-    chunks: list[dict[str, Any]] = []
-    start = 0
-    length = len(normalized)
-    safe_overlap = max(0, min(overlap, max_chars // 3))
-    while start < length:
-        end = min(length, start + max_chars)
-        cut = end
-        if end < length:
-            min_cut = min(length, start + max(max_chars // 2, max_chars - 260))
-            for marker in ("\n\n", "\n", ". ", "?", "?", "; ", ", ", " "):
-                pos = normalized.rfind(marker, min_cut, end)
-                if pos > start:
-                    cut = pos + len(marker)
-                    break
-        content = normalized[start:cut].strip()
-        if content:
-            chunks.append({"content": content, "start": start, "end": cut})
-        if cut >= length:
-            break
-        next_start = max(start + 1, cut - safe_overlap)
-        while next_start < length and normalized[next_start].isspace():
-            next_start += 1
-        start = next_start
-    return chunks
+    return split_knowledge_text(text, max_chars=max_chars, overlap=overlap)
 
 
 def _normalize_chunk_content(text: Any) -> str:
-    content = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
-    content = re.sub(r"[ \t]+", " ", content)
-    content = re.sub(r"\n{3,}", "\n\n", content)
-    return content.strip()
+    return normalize_chunk_content(text)
 
 
 def _estimate_chunk_page(start_char: int, total_chars: int, page_count: Any) -> int | None:
-    try:
-        pages = int(page_count or 0)
-    except (TypeError, ValueError):
-        return None
-    if pages <= 0 or total_chars <= 0:
-        return None
-    ratio = max(0.0, min(0.999999, start_char / max(1, total_chars)))
-    return max(1, min(pages, int(ratio * pages) + 1))
+    return estimate_chunk_page(start_char, total_chars, page_count)
 
 
 def _paper_metadata_search_text(paper: dict[str, Any]) -> str:
@@ -7340,42 +7989,7 @@ SECTION_TITLE_RE = re.compile(
 
 
 def _extract_sections_from_text(text: str, page_count: int | None = None) -> list[dict[str, Any]]:
-    compact = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
-    if not compact.strip():
-        return []
-    lines = compact.split("\n")
-    starts: list[tuple[int, str]] = []
-    for index, line in enumerate(lines):
-        title = _normalize_section_title(line)
-        if title:
-            starts.append((index, title))
-    if not starts:
-        return [
-            {
-                "title": "正文",
-                "level": 1,
-                "pageStart": 1 if page_count else None,
-                "pageEnd": page_count,
-                "text": _section_text(compact),
-            }
-        ]
-    sections: list[dict[str, Any]] = []
-    total_lines = max(1, len(lines))
-    for pos, (line_index, title) in enumerate(starts):
-        next_index = starts[pos + 1][0] if pos + 1 < len(starts) else len(lines)
-        body = "\n".join(lines[line_index + 1 : next_index])
-        page_start = _estimate_section_page(line_index, total_lines, page_count)
-        page_end = _estimate_section_page(max(line_index, next_index - 1), total_lines, page_count)
-        sections.append(
-            {
-                "title": title,
-                "level": 1,
-                "pageStart": page_start,
-                "pageEnd": page_end,
-                "text": _section_text(body),
-            }
-        )
-    return [section for section in sections if section["text"] or section["title"]]
+    return extract_sections_enhanced(text, page_count=page_count)
 
 
 def _normalize_section_title(line: str) -> str | None:

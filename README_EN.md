@@ -15,7 +15,7 @@
 
   <p>
     <img src="https://img.shields.io/badge/status-active%20development-F59E0B" alt="Development status" />
-    <img src="https://img.shields.io/badge/version-0.1.0-2563EB" alt="Version 0.1.0" />
+    <img src="https://img.shields.io/badge/version-0.2.0-2563EB" alt="Version 0.2.0" />
     <a href="https://github.com/HanWu0430/AiReadLab/actions/workflows/ci.yml">
       <img src="https://github.com/HanWu0430/AiReadLab/actions/workflows/ci.yml/badge.svg" alt="CI" />
     </a>
@@ -37,7 +37,7 @@
 </div>
 
 > [!IMPORTANT]
-> **AiReadLab is currently in active development preview (v0.1.0).** The core web workbench and Tauri desktop dev mode are fully runnable from source. macOS sidecar bundling has been verified, while Windows installer verification, code signing, and automated GitHub Releases are still in progress.
+> **AiReadLab v0.2.0 desktop installers (macOS Apple Silicon & Windows x64) are now available** on [GitHub Releases](https://github.com/HanWu0430/AiReadLab/releases/latest) with the Python backend bundled as a self-contained sidecar — no Python or Node.js setup required. Note: the desktop UI is currently in Simplified Chinese; code signing/notarization is not yet enabled (see first-launch notes below).
 
 ## 💡 Why AiReadLab
 
@@ -60,8 +60,8 @@ Turning a paper into durable research knowledge usually means bouncing across se
 | 📚 Multi-Source Library | Local PDFs, DOI/arXiv, BibTeX/RIS/CSL JSON, read-only Zotero SQLite sync, and Mendeley cache/OAuth sync |
 | 📖 Deep PDF Reading | Powered by `@embedpdf/engine` (WASM): multi-tab reader, outlines, thumbnails, bookmarks, search, highlights, streaming translation & citation jumps |
 | 🤖 AI Agent & Provider Hub | Floating Agent drawer with tool calling and multi-provider routing (`fast / balanced / reasoning` tiers + automatic fallback) |
-| 🧩 Extensible Skill System | Built-in academic slash skills (`/digest`, `/deepread`, `/notes`) plus importable custom Skills with SHA-256 code-fingerprint trust review |
-| 🧠 Optional Knowledge Base | Traceable chunks, independent Embedding settings, keyword/semantic/hybrid search, library Q&A, and Research Topics |
+| 🧩 Extensible Skill System | Built-in academic slash skills (`/digest`, `/deepread`, `/notes`, `/compare`, `/scout`) plus importable custom Skills with SHA-256 code-fingerprint trust review |
+| 🧠 Optional Knowledge Base | Page-exact chunking, RRF hybrid retrieval, independent Embedding & Reranker settings, cross-lingual search, library Q&A, and Research Topics |
 | 🏠 Local-First | SQLite database, PDFs, annotations, reports, and indexes live on your machine by default |
 
 ## 🧭 Dual Workspace Modes
@@ -103,7 +103,26 @@ Turning a paper into durable research knowledge usually means bouncing across se
 
 ## 🚀 Quick Start
 
-### Prerequisites
+### Option 1: Download Desktop Installers (Recommended)
+
+Download the standalone installer for your OS from **[GitHub Releases](https://github.com/HanWu0430/AiReadLab/releases/latest)** (the Python backend is bundled inside — no Python or Node.js required):
+
+| Platform | Asset | Notes |
+| --- | --- | --- |
+| **macOS (Apple Silicon)** | `AiReadLab-v*-macOS-AppleSilicon.dmg` | Open the DMG and drag **艾瑞德** into Applications |
+| **Windows (x64)** | `AiReadLab-v*-Windows-x64-setup.exe` | Run the setup wizard (Simplified Chinese / English) |
+
+> [!TIP]
+> **First-launch notes (unsigned open-source build)**:
+> - **macOS**: If Gatekeeper warns the app is damaged or from an unidentified developer, run once in Terminal:
+>   ```bash
+>   xattr -cr /Applications/艾瑞德.app
+>   ```
+> - **Windows**: If SmartScreen prompts, click **More info → Run anyway**.
+
+### Option 2: Run from Source
+
+#### Prerequisites
 
 - **Node.js** 18+ (20 LTS recommended) with npm
 - **Python** 3.9+ (3.11 recommended)

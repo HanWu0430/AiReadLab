@@ -526,7 +526,9 @@ select:focus {
   margin: 0 auto;
   padding: 22px 28px 36px;
   gap: 14px;
-  animation: craftFadeUp 0.24s var(--ease-spring);
+  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
 }
 
 .library-home .library-hero {
@@ -797,12 +799,17 @@ select:focus {
 }
 
 .library-controls-sheet .filter-chip-row span {
-  padding: 2px 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 1.5rem;
+  padding: 3px 10px;
   border-radius: 999px;
   background: var(--accent-soft);
   color: var(--accent-strong);
   font-size: 0.75rem;
   font-weight: 500;
+  line-height: 1.2;
 }
 
 /* Craft Paper Sheet for Paper Results */
@@ -1688,9 +1695,9 @@ select:focus {
 }
 
 .modal-backdrop {
-  background: rgba(24, 21, 18, 0.28);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  background: rgba(24, 21, 18, 0.34);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .settings-modal,
@@ -1702,7 +1709,6 @@ select:focus {
   border-radius: var(--radius-xl);
   background: var(--surface);
   box-shadow: var(--shadow-md);
-  animation: craftModalIn 0.2s var(--ease-spring);
 }
 
 .settings-sidebar {
@@ -1710,14 +1716,25 @@ select:focus {
   border-right: 1px solid var(--line);
 }
 
+@keyframes craftToastIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
 .toast {
+  z-index: 12000;
   border: 1px solid var(--line-strong);
   border-radius: 12px;
-  background: rgba(31, 29, 26, 0.92);
+  background: rgba(31, 29, 26, 0.96);
   color: #faf8f4;
-  backdrop-filter: blur(14px);
   box-shadow: var(--shadow-md);
-  animation: craftFadeUp 0.2s var(--ease-spring);
+  animation: craftToastIn 0.2s var(--ease-spring);
 }
 
 .toast button {
@@ -1734,4 +1751,36 @@ select:focus {
 .toast button:hover {
   background: rgba(255, 255, 255, 0.14);
   color: #ffffff;
+}
+
+.markdown-math-block {
+  display: block;
+  margin: 0.75em 0;
+  padding: 0.35em 0.5em;
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-align: center;
+}
+
+.markdown-math-block .katex-display {
+  margin: 0;
+}
+
+.markdown-math-inline {
+  display: inline-block;
+  vertical-align: baseline;
+}
+
+.markdown-math-highlight {
+  background: rgba(250, 204, 21, 0.28);
+  border-radius: 4px;
+  padding: 0 2px;
+}
+
+.quick-translation-body p {
+  margin: 0 0 0.45em;
+}
+
+.quick-translation-body p:last-child {
+  margin-bottom: 0;
 }

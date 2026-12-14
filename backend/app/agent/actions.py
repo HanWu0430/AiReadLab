@@ -118,6 +118,7 @@ async def _execute_action_payload(action_type: str, payload: dict[str, Any]) -> 
             annotation_id = int(cursor.lastrowid)
             conn.execute("UPDATE papers SET updated_at = ? WHERE id = ?", (now, paper_id))
             main_app._refresh_paper_knowledge_chunks_if_enabled(conn, paper_id)
+        await main_app._maybe_auto_embed_paper(paper_id)
         return {
             "summary": f"已为论文 #{paper_id} 保存批注 #{annotation_id}",
             "annotationId": annotation_id,
@@ -176,6 +177,7 @@ async def _execute_action_payload(action_type: str, payload: dict[str, Any]) -> 
             )
             conn.execute("UPDATE papers SET updated_at = ? WHERE id = ?", (now, paper_id))
             main_app._refresh_paper_knowledge_chunks_if_enabled(conn, paper_id)
+        await main_app._maybe_auto_embed_paper(paper_id)
         kind_label = "预读卡片" if kind == "pre_read" else "阅读报告"
         mode_label = "替换" if mode == "replace" else "追加"
         return {
@@ -207,6 +209,7 @@ async def _execute_action_payload(action_type: str, payload: dict[str, Any]) -> 
             else:
                 conn.execute("UPDATE papers SET updated_at = ? WHERE id = ?", (now, paper_id))
             main_app._refresh_paper_knowledge_chunks_if_enabled(conn, paper_id)
+        await main_app._maybe_auto_embed_paper(paper_id)
         parts = []
         if add_tags:
             parts.append(f"追加标签 {len(add_tags)} 个")
@@ -240,6 +243,84 @@ async def _execute_action_payload(action_type: str, payload: dict[str, Any]) -> 
             "created": created,
             "refreshHints": ["library", "discovery", f"paper:{paper_id}"],
         }
+
+    if action_type in {"save_topic_synthesis", "add_papers_to_topic"}:
+        raw_topic_id = payload.get("topicId")
+        topic_id = int(raw_topic_id) if raw_topic_id else None
+        topic_name = str(payload.get("topicName") or "").strip()
+        description = str(payload.get("description") or "").strip()
+        raw_paper_ids = [int(pid) for pid in (payload.get("paperIds") or []) if int(pid) > 0]
+        note = str(payload.get("note") or "").strip() or None
+
+        with connect() as conn:
+            if topic_id is not None:
+                topic_row = conn.execute("SELECT * FROM research_topics WHERE id = ?", (topic_id,)).fetchone()
+                if not topic_row:
+                    raise ValueError(f"研究主题 #{topic_id} 不存在。")
+            else:
+                if not topic_name:
+                    raise ValueError("缺少研究主题 ID 或名称。")
+                topic_row = conn.execute(
+                    "SELECT * FROM research_topics WHERE LOWER(name) = LOWER(?) ORDER BY id ASC LIMIT 1",
+                    (topic_name,),
+                ).fetchone()
+                if topic_row:
+                    topic_id = int(topic_row["id"])
+                else:
+                    cursor = conn.execute(
+                        """
+                        INSERT INTO research_topics(name, description, query, color, created_at, updated_at)
+                        VALUES(?, ?, '', '#287a68', ?, ?)
+                        """,
+                        (topic_name, description, now, now),
+                    )
+                    topic_id = int(cursor.lastrowid)
+                    topic_row = conn.execute("SELECT * FROM research_topics WHERE id = ?", (topic_id,)).fetchone()
+
+            added_papers: list[int] = []
+            for pid in raw_paper_ids:
+                if conn.execute("SELECT id FROM papers WHERE id = ?", (pid,)).fetchone():
+                    main_app._add_paper_to_research_topic(conn, topic_id, pid, note)
+                    added_papers.append(pid)
+
+            if action_type == "save_topic_synthesis":
+                content = str(payload.get("content") or "").strip()
+                if not content:
+                    raise ValueError("综述内容不能为空。")
+                mode = str(payload.get("mode") or "append").strip().lower()
+                existing_summary = str(topic_row["summary"] or "") if topic_row else ""
+                if mode == "replace" or not existing_summary.strip():
+                    next_summary = content
+                else:
+                    next_summary = f"{existing_summary.rstrip()}\n\n{content}"
+                conn.execute(
+                    """
+                    UPDATE research_topics
+                    SET summary = ?, summary_provider = 'agent', summary_model = 'agent-assistant',
+                        summary_updated_at = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (next_summary, now, now, topic_id),
+                )
+                t_name = str(topic_row["name"] or topic_name or f"主题 #{topic_id}")
+                mode_label = "替换" if mode == "replace" else "追加"
+                extra = f"，关联 {len(added_papers)} 篇论文" if added_papers else ""
+                return {
+                    "summary": f"已将综述{mode_label}保存至研究主题《{t_name}》（#{topic_id}）{extra}",
+                    "topicId": topic_id,
+                    "topicName": t_name,
+                    "addedPaperIds": added_papers,
+                    "refreshHints": [f"topic:{topic_id}", "topics"],
+                }
+
+            t_name = str(topic_row["name"] or topic_name or f"主题 #{topic_id}")
+            return {
+                "summary": f"已将 {len(added_papers)} 篇论文归入研究主题《{t_name}》（#{topic_id}）",
+                "topicId": topic_id,
+                "topicName": t_name,
+                "addedPaperIds": added_papers,
+                "refreshHints": [f"topic:{topic_id}", "topics"],
+            }
 
     if action_type == "skill_script":
         skill_id = str(payload.get("skillId") or "")

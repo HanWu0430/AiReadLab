@@ -15,7 +15,7 @@
 
   <p>
     <img src="https://img.shields.io/badge/status-active%20development-F59E0B" alt="Development status" />
-    <img src="https://img.shields.io/badge/version-0.1.0-2563EB" alt="Version 0.1.0" />
+    <img src="https://img.shields.io/badge/version-0.2.0-2563EB" alt="Version 0.2.0" />
     <a href="https://github.com/HanWu0430/AiReadLab/actions/workflows/ci.yml">
       <img src="https://github.com/HanWu0430/AiReadLab/actions/workflows/ci.yml/badge.svg" alt="CI" />
     </a>
@@ -37,7 +37,7 @@
 </div>
 
 > [!IMPORTANT]
-> 本项目目前是 **开发预览版（v0.1.0）**。核心 Web 工作台与 Tauri 桌面开发模式已经可用；macOS 已支持将 Python 后端构建为内置 sidecar 并随安装包分发，但 Windows 侧打包验收、代码签名与自动化 GitHub Release 流程仍在完善中。当前推荐从源码运行。
+> 本项目已发布 **v0.2.0 桌面安装包（macOS Apple Silicon & Windows x64）**，内置冻结后的 Python 后端 sidecar，无需配置 Python/Node 环境即可开箱即用！前往 [GitHub Releases](https://github.com/HanWu0430/AiReadLab/releases/latest) 直接下载，或按下方说明从源码运行。
 
 ## 💡 为什么做这个项目
 
@@ -62,8 +62,8 @@
 | 📚 多来源文献管理 | 支持本地 PDF、DOI/arXiv、BibTeX/RIS/CSL JSON、Zotero 只读同步与 Mendeley 同步 |
 | 📖 高性能 PDF 精读 | 基于 `@embedpdf/engine` (WASM)，支持多标签页、目录/缩略图/书签、划词高亮、流式翻译与引用跳转 |
 | 🤖 AI Agent 与多模型中心 | 悬浮 AI 助手抽屉 + 多 Provider 模型中心（按 `fast / balanced / reasoning` 档位自动路由与回退） |
-| 🧩 可扩展 Skill 体系 | 内置 `/digest`、`/deepread`、`/notes` 等学术指令，支持导入外部 Skill 与 SHA-256 源码信任审核 |
-| 🧠 可选知识库 | 知识块、独立 Embedding、关键词/语义/混合检索、全库问答与研究主题工作台 |
+| 🧩 可扩展 Skill 体系 | 内置 `/digest`、`/deepread`、`/notes`、`/compare`、`/scout` 五大学术指令，支持导入外部 Skill 与 SHA-256 源码信任审核 |
+| 🧠 可选知识库 | 精确页码切块、RRF 混合检索、独立 Embedding 与 Reranker 配置、跨语言单篇深搜、全库问答与研究主题工作台 |
 | 🏠 本地优先 | SQLite、PDF、批注、报告与索引全部默认保存在本机，外部 AI 与同步完全由用户自主配置 |
 
 ## 🧭 两种工作模式
@@ -129,7 +129,8 @@ flowchart LR
 - **悬浮 AI Agent 抽屉**：在阅读或文献库界面随时唤起，支持多会话管理、流式思考与工具调用、基于论文页码/章节/批注的溯源回答，以及需要用户确认的写操作提案卡片（如自动保存批注、更新元数据）。
 - **多 Provider 模型中心（Provider Hub）**：内置 OpenAI、DeepSeek、通义千问（DashScope）、智谱 GLM、Moonshot / Kimi、硅基流动（SiliconFlow）、第三方聚合网关与本地 Ollama 预设；支持多模型拉取、批量连通性测试、配置导入导出，以及按 `fast / balanced / reasoning` 档位自动路由与故障回退。
 - **自定义 Skill 体系**：
-  - 内置快捷学术指令：`/digest`（论文快速速览）、`/deepread`（精读方法与实验拆解）、`/notes`（批注整理与要点提炼）。
+  - 内置快捷学术指令：`/digest`（论文快速速览）、`/deepread`（精读方法与实验拆解）、`/notes`（批注整理与要点提炼）、`/compare`（跨论文对比矩阵与综述）、`/scout`（本地去重与外部学术调研）。
+  - AI 回答、预读卡片与阅读报告支持 **KaTeX LaTeX 数学公式渲染**。
   - 支持导入外部 Skill 包（含可选的 `python` / `sh` / `node` / `executable` 本地脚本工具），在执行前提供源码审查、免责声明确认与 **SHA-256 代码指纹** 防篡改校验。
 
 ### 📝 预读卡片与阅读报告
@@ -179,7 +180,27 @@ flowchart LR
 
 ## 🚀 快速开始
 
-### 1. 环境要求
+### 方式一：直接下载桌面安装包（推荐普通用户）
+
+前往 **[GitHub Releases 最新版本](https://github.com/HanWu0430/AiReadLab/releases/latest)** 下载对应系统的安装包（已内置后端，无需安装 Python / Node.js）：
+
+| 平台 | 文件名 | 说明 |
+| --- | --- | --- |
+| **macOS (Apple Silicon / M 系列)** | `AiReadLab-v*-macOS-AppleSilicon.dmg` | 打开 DMG，将「艾瑞德」拖入「应用程序」 |
+| **Windows (x64)** | `AiReadLab-v*-Windows-x64-setup.exe` | 双击运行向导完成安装（支持简体中文 / 英文） |
+
+> [!TIP]
+> **首次打开提示说明（未购买商业代码签名证书）**：
+> - **macOS**：若系统提示“无法验证开发者”或“已损坏，无法打开”，在终端执行一次：
+>   ```bash
+>   xattr -cr /Applications/艾瑞德.app
+>   ```
+>   或在「系统设置 → 隐私与安全性」中点击“仍要打开”。
+> - **Windows**：若 SmartScreen 弹出蓝色保护提示，点击 **「更多信息」→「仍要运行」** 即可。
+
+### 方式二：从源码运行（适合开发者与贡献者）
+
+#### 1. 环境要求
 
 | 环境 | 要求 |
 | --- | --- |

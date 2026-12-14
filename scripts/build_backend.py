@@ -129,7 +129,7 @@ def smoke_test(binary: Path) -> None:
     )
     try:
         url = f"http://127.0.0.1:{port}"
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 60
         last_error: Exception | None = None
         while time.monotonic() < deadline:
             if process.poll() is not None:
@@ -141,11 +141,16 @@ def smoke_test(binary: Path) -> None:
                 with urllib.request.urlopen(f"{url}/health", timeout=2) as response:
                     if response.status == 200:
                         body = response.read().decode("utf-8", "replace")
-                        assert "ok" in body
-                        assert str(data_dir) in body, f"/health should report the smoke data dir: {body}"
+                        health = json.loads(body)
+                        assert health.get("status") == "ok", f"unexpected /health payload: {body}"
+                        reported_dir = Path(str(health.get("dataDir", ""))).resolve()
+                        expected_dir = data_dir.resolve()
+                        assert reported_dir == expected_dir, (
+                            f"/health should report the smoke data dir ({expected_dir}), got: {body}"
+                        )
                         print(f"smoke OK: {url}/health -> {body.strip()}")
                         break
-            except (OSError, AssertionError) as error:
+            except (OSError, AssertionError, ValueError) as error:
                 last_error = error
                 time.sleep(0.5)
         else:

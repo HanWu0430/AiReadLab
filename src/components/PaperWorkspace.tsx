@@ -2390,7 +2390,9 @@ export function PaperWorkspace({
               </div>
             </div>
             {selectedText.trim() && <p className="quick-translation-source">{selectedText.trim().slice(0, 220)}</p>}
-            <div className="quick-translation-body">{translation || "正在等待译文返回..."}</div>
+            <div className="quick-translation-body">
+              {translation ? <MarkdownContent content={translation} /> : "正在等待译文返回..."}
+            </div>
           </div>
         )}
 

@@ -1,6 +1,6 @@
 {
   "name": "paper-read-agent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "AiReadLab (艾瑞德) — Local-first academic paper discovery, library management, PDF deep-reading, and AI research Agent workspace.",
   "private": true,
   "license": "AGPL-3.0-only",
@@ -36,6 +36,7 @@
     "@embedpdf/react": "^3.5.0",
     "@tauri-apps/api": "^2.5.0",
     "@tauri-apps/plugin-shell": "^2.3.6",
+    "katex": "^0.19.1",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
@@ -45,6 +46,7 @@
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
     "@testing-library/user-event": "^14.6.1",
+    "@types/katex": "^0.16.8",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^4.3.1",

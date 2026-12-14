@@ -4,6 +4,18 @@ All notable changes to **AiReadLab (艾瑞德)** will be documented in this file
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-14
+
+### Added
+
+- **Cross-Platform Desktop Installers & Release Pipeline**: Automated GitHub Actions release workflow (`.github/workflows/release.yml`) building standalone **macOS (Apple Silicon `.dmg`)** and **Windows (`x64` NSIS `-setup.exe`)** installers with the PyInstaller Python backend sidecar embedded, plus Windows `CREATE_NO_WINDOW` background launch support.
+- **LaTeX Math Rendering (KaTeX)**: Rendered inline and display LaTeX mathematical formulas in AI Agent replies, pre-read cards, and reading reports.
+- **RAG Engine Phase 1–3 Upgrades (`backend/app/rag.py`)**:
+  - Page-exact chunking with contextual paper/section headers and enhanced bilingual (English/Chinese) + PDF TOC section extraction.
+  - Reciprocal Rank Fusion (RRF) hybrid retrieval, single-paper cross-lingual Agent search, and chunk context expansion tools.
+  - Configurable Reranker provider support in Settings with isolated secret storage and live connectivity testing.
+- **Expanded Academic Skills & Agent Tools**: Built-in `/compare` (cross-paper comparison matrix) and `/scout` (deduplicated literature scouting) slash skills alongside expanded paper/knowledge/write tools.
+
 ## [0.1.0] - 2026-12-04
 
 ### Added

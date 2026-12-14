@@ -13,7 +13,10 @@ use std::{
 use std::os::unix::process::CommandExt;
 
 #[cfg(windows)]
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::{io::AsRawHandle, process::CommandExt};
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 const BACKEND_HOST: &str = "127.0.0.1";
 const BACKEND_PORT: u16 = 8765;
@@ -127,7 +130,7 @@ impl BackendProcess {
     }
 
     fn wait_until_ready(&mut self) -> Result<(), String> {
-        for _ in 0..75 {
+        for _ in 0..150 {
             if backend_is_ready() {
                 println!("Paper Read Agent backend is ready.");
                 return Ok(());
@@ -254,6 +257,8 @@ impl BackendLaunch {
                 let mut command = Command::new(executable);
                 #[cfg(unix)]
                 command.process_group(0);
+                #[cfg(windows)]
+                command.creation_flags(CREATE_NO_WINDOW);
                 command
                     .arg("--host")
                     .arg(BACKEND_HOST)
@@ -276,6 +281,8 @@ impl BackendLaunch {
                 let mut command = Command::new(python);
                 #[cfg(unix)]
                 command.process_group(0);
+                #[cfg(windows)]
+                command.creation_flags(CREATE_NO_WINDOW);
                 command
                     .arg("-m")
                     .arg("uvicorn")
@@ -378,7 +385,10 @@ fn find_python(project_root: &Path) -> Result<PathBuf, String> {
 }
 
 fn python_can_start(candidate: &Path) -> bool {
-    Command::new(candidate)
+    let mut command = Command::new(candidate);
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::null())

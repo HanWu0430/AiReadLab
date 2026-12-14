@@ -2060,6 +2060,14 @@ export function settingsSnapshot(settings: Settings, zoteroPath: string, mendele
       embeddingDimension: settings.embeddingDimension ?? 1536,
       embeddingPath: settings.embeddingPath ?? "",
       embeddingBatchSize: settings.embeddingBatchSize ?? 32,
+      embeddingQueryInstruction: settings.embeddingQueryInstruction ?? "",
+      embeddingAutoIndex: settings.embeddingAutoIndex ?? "local_only",
+      rerankerEnabled: Boolean(settings.rerankerEnabled),
+      rerankerBaseUrl: settings.rerankerBaseUrl ?? "",
+      rerankerApiKey: settings.rerankerApiKey ?? "",
+      rerankerModel: settings.rerankerModel ?? "",
+      rerankerPath: settings.rerankerPath ?? "/rerank",
+      rerankerTopN: settings.rerankerTopN ?? 8,
       workspaceMode: settings.workspaceMode ?? "knowledge"
     },
     reportTemplates: reportTemplates

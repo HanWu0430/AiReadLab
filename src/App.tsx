@@ -2238,14 +2238,6 @@ export default function App() {
         )}
       </main>
 
-      {message && (
-        <div className="toast" role="status" aria-live="polite">
-          <span>{message}</span>
-          <button type="button" onClick={() => setMessage("")} title="关闭提示" aria-label="关闭提示">
-            <X size={13} />
-          </button>
-        </div>
-      )}
       {settingsOpen && (
         <SettingsDialog
           onClose={() => setSettingsOpen(false)}
@@ -2299,6 +2291,14 @@ export default function App() {
         pendingActionCount={agentPendingActions}
         onToggle={() => setAgentOpen((prev) => !prev)}
       />
+      {message && (
+        <div className="toast" role="status" aria-live="polite">
+          <span>{message}</span>
+          <button type="button" onClick={() => setMessage("")} title="关闭提示" aria-label="关闭提示">
+            <X size={13} />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -45,6 +45,7 @@ import type {
   ReportPromptPreview,
   ReadingReportVersion,
   RemoteFileDownloadResult,
+  RerankerTestResult,
   ReportTemplateSettings,
   ReportTemplateValidation,
   Settings,
@@ -74,6 +75,9 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
       ...options
     });
   } catch (error) {
+    if ((error instanceof DOMException || error instanceof Error) && error.name === "AbortError") {
+      throw error;
+    }
     throw new Error(`无法连接本地后端（${API_BASE}）。请确认本地后端已启动，或检查该地址对应端口是否被占用。原始错误：${error instanceof Error ? error.message : String(error)}`);
   }
   if (!response.ok) {
@@ -132,8 +136,8 @@ export const api = {
     rebuildKnowledgeChunks: () => request<KnowledgeChunkStatus>("/knowledge/chunks/rebuild", { method: "POST" }),
     rebuildPaperKnowledgeChunks: (paperId: number) =>
       request<KnowledgeChunkStatus>("/knowledge/chunks/rebuild-paper", { method: "POST", body: JSON.stringify({ paperId }) }),
-    rebuildKnowledgeEmbeddings: (payload: { paperId?: number | null; limit?: number; force?: boolean } = {}) =>
-      request<KnowledgeEmbeddingRebuildResult>("/knowledge/embeddings/rebuild", { method: "POST", body: JSON.stringify(payload) }),
+    rebuildKnowledgeEmbeddings: (payload: { paperId?: number | null; limit?: number; force?: boolean } = {}, signal?: AbortSignal) =>
+      request<KnowledgeEmbeddingRebuildResult>("/knowledge/embeddings/rebuild", { method: "POST", body: JSON.stringify(payload), signal }),
     searchLibrary: (query: string, scope = "all", limit = 30) =>
       request<LibrarySearchResult>("/library/search", { method: "POST", body: JSON.stringify({ query, scope, limit }) }),
     listResearchTopics: () => request<ResearchTopic[]>("/research-topics"),
@@ -376,6 +380,7 @@ export const api = {
   saveSettings: (settings: Settings) => request<Settings>("/settings/llm", { method: "POST", body: JSON.stringify(settings) }),
   testLLMSettings: (settings: Settings) => request<LLMTestResult>("/settings/llm/test", { method: "POST", body: JSON.stringify(settings) }),
   testEmbeddingSettings: (settings: Settings) => request<EmbeddingTestResult>("/settings/embedding/test", { method: "POST", body: JSON.stringify(settings) }),
+  testRerankerSettings: (settings: Settings) => request<RerankerTestResult>("/settings/reranker/test", { method: "POST", body: JSON.stringify(settings) }),
   listLLMModels: (settings: Settings) => request<LLMModelListResult>("/settings/llm/models", { method: "POST", body: JSON.stringify(settings) }),
   getReportTemplates: () => request<ReportTemplateSettings>("/settings/report-templates"),
   validateReportTemplates: (templates: ReportTemplateSettings) =>

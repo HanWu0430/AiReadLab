@@ -5,6 +5,7 @@ from typing import Any
 
 from ...database import connect
 from ...discovery import DiscoveryError, search_discovery
+from ...rag import expand_chunk_neighbors, rrf_fuse_multi_query_results
 from .registry import ToolContext, ToolRegistry, ToolResult, ToolSpec
 
 
@@ -60,9 +61,18 @@ async def _handle_search_library_papers(ctx: ToolContext, args: dict[str, Any]) 
 async def _handle_search_knowledge_base(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     from backend.app import main as main_app
 
-    query = str(args.get("query") or "").strip()
-    if not query:
-        return ToolResult(ok=False, summary="缺少检索词", content="请提供检索问题或关键词 query。")
+    raw_queries: list[str] = []
+    single_q = str(args.get("query") or "").strip()
+    if single_q:
+        raw_queries.append(single_q)
+    if isinstance(args.get("queries"), list):
+        for q_item in args["queries"]:
+            clean_q = str(q_item or "").strip()
+            if clean_q and clean_q not in raw_queries:
+                raw_queries.append(clean_q)
+    search_queries = raw_queries[:4]
+    if not search_queries:
+        return ToolResult(ok=False, summary="缺少检索词", content="请提供检索问题 query 或 queries 列表。")
 
     source_type = str(args.get("source_type") or "all").strip().lower()
     limit = max(1, min(int(args.get("limit") or 8), 16))
@@ -80,8 +90,6 @@ async def _handle_search_knowledge_base(ctx: ToolContext, args: dict[str, Any]) 
                 summary="当前处于基础阅读模式",
                 content="知识库模式未开启；请改用单篇工具或 `search_library_papers`。",
             )
-        # 按需自动增量刷新知识块，对用户完全无感且保留已有未变更向量
-        main_app._ensure_fresh_knowledge_chunks(conn)
 
         paper_ids: list[int] | None = None
         if topic_id is not None:
@@ -104,7 +112,11 @@ async def _handle_search_knowledge_base(ctx: ToolContext, args: dict[str, Any]) 
                     data=[],
                 )
 
-        # 若已配置 Embedding 且存在新增/过期片段，顺手后台小批量补齐向量（失败自动静默回退关键词）
+        # 轻量 O(N_papers) 脏数据检查，避免每次检索对全库正文做全量 SHA-256 哈希
+        sync_scope_ids = [int(paper_id)] if paper_id is not None else paper_ids
+        main_app._ensure_knowledge_fresh_lightweight(conn, paper_ids=sync_scope_ids)
+
+        # 若已配置 Embedding 且目标范围内存在新增/过期片段，按范围补齐向量（失败静默回退关键词）
         try:
             emb_status = main_app._knowledge_embedding_status(
                 conn,
@@ -112,26 +124,58 @@ async def _handle_search_knowledge_base(ctx: ToolContext, args: dict[str, Any]) 
                 paper_ids=paper_ids,
             )
             if emb_status.get("configured") and (emb_status.get("pending", 0) > 0 or emb_status.get("staleEmbeddings", 0) > 0):
-                batch_limit = 128 if emb_status.get("provider") == "local" else 32
+                batch_limit = 128 if emb_status.get("provider") in {"local", "ollama"} else 32
                 await main_app._rebuild_knowledge_embeddings(
                     conn,
                     paper_id=int(paper_id) if paper_id is not None else None,
+                    paper_ids=paper_ids,
                     limit=batch_limit,
                 )
         except Exception:
             pass
 
-        result = await main_app._hybrid_search_knowledge_chunks(
-            conn,
-            query=query,
-            paper_id=int(paper_id) if paper_id is not None else None,
-            paper_ids=paper_ids,
-            source_type=source_type,
-            limit=limit,
-        )
+        per_query_items: list[list[dict[str, Any]]] = []
+        warning: str | None = None
+        rerank_meta: dict[str, Any] = {"enabled": False, "applied": False, "warning": None}
+        multi_paper = paper_id is None and (paper_ids is None or len(paper_ids) > 1)
+        is_multi_query = len(search_queries) > 1
+        recall_per_query = limit if not is_multi_query else max(limit * 2, 16)
+        for q_text in search_queries:
+            res = await main_app._hybrid_search_knowledge_chunks(
+                conn,
+                query=q_text,
+                paper_id=int(paper_id) if paper_id is not None else None,
+                paper_ids=paper_ids,
+                source_type=source_type,
+                limit=recall_per_query,
+                apply_rerank=not is_multi_query,
+            )
+            per_query_items.append(res.get("items") or [])
+            if res.get("semanticWarning") and not warning:
+                warning = res.get("semanticWarning")
+            if not is_multi_query and isinstance(res.get("rerank"), dict):
+                rerank_meta = res["rerank"]
 
-    items = result.get("items") or []
-    warning = result.get("semanticWarning")
+        if not is_multi_query:
+            items = per_query_items[0][:limit]
+        else:
+            fused_pool = rrf_fuse_multi_query_results(
+                per_query_items,
+                source_type=source_type,
+                limit=min(40, max(limit * 3, 24)),
+                multi_paper=multi_paper,
+                max_per_paper=5,
+            )
+            items, rerank_meta = await main_app._rerank_knowledge_items(
+                conn,
+                query=search_queries[0],
+                items=fused_pool,
+                source_type=source_type,
+                limit=limit,
+                multi_paper=multi_paper,
+                max_per_paper=3,
+            )
+
     if not items:
         msg = "知识库未召回与该问题相关的知识块。"
         if warning:
@@ -141,33 +185,146 @@ async def _handle_search_knowledge_base(ctx: ToolContext, args: dict[str, Any]) 
     lines: list[str] = []
     if warning:
         lines.append(f"> 语义检索提示：{warning}")
+    if rerank_meta.get("warning"):
+        lines.append(f"> Reranker 精排回退提示：{rerank_meta['warning']}（已回退到 RRF 融合排序）")
     citations: list[dict[str, Any]] = []
     for idx, item in enumerate(items, start=1):
-        page_text = f" · 第 {item.get('pageNumber')} 页" if item.get("pageNumber") else ""
-        snippet = str(item.get("snippet") or item.get("content") or "")[:450]
+        chunk_id = item.get("id")
+        p_start = item.get("pageNumber")
+        p_end = item.get("pageEnd") or p_start
+        if p_start and p_end and p_end != p_start:
+            page_text = f" · 第 {p_start}-{p_end} 页"
+        elif p_start:
+            page_text = f" · 第 {p_start} 页"
+        else:
+            page_text = ""
+        sec_title = str(item.get("sectionTitle") or "").strip()
+        sec_label = f" · 章节《{sec_title}》" if sec_title and sec_title != "正文" and sec_title != item.get("title") else ""
+        rerank_badge = f" · 精排={float(item['rerankScore']):.3f}" if item.get("rerankScore") is not None else ""
+        full_body = str(item.get("content") or item.get("snippet") or "").strip()[:1100]
+        hint_parts = [f"chunk_id={chunk_id}"]
+        if item.get("paperId") and p_start:
+            hint_parts.append(f"可调用 expand_chunk_context(chunk_id={chunk_id}) 或 read_paper_pages(paper_id={item['paperId']}, start_page={p_start}, end_page={p_start})")
+        else:
+            hint_parts.append(f"可调用 expand_chunk_context(chunk_id={chunk_id})")
         lines.append(
             f"{idx}. [论文 #{item.get('paperId')}] {item.get('paperTitle') or '未知论文'} | "
-            f"{item.get('sourceType')} / {item.get('title') or ''}{page_text}\n   {snippet}"
+            f"{item.get('sourceType')} / {item.get('title') or ''}{sec_label}{page_text}{rerank_badge} ({'；'.join(hint_parts)})\n"
+            f"   {full_body}"
         )
         citations.append(
             {
                 "paperId": item.get("paperId"),
                 "paperTitle": item.get("paperTitle") or f"文献 #{item.get('paperId')}",
                 "sourceType": item.get("sourceType") or "text",
-                "chunkId": item.get("id"),
+                "chunkId": chunk_id,
                 "fileId": item.get("fileId"),
                 "fileName": item.get("fileName"),
-                "pageNumber": item.get("pageNumber"),
-                "title": item.get("title") or "知识片段",
-                "snippet": snippet[:220],
+                "pageNumber": p_start,
+                "title": sec_title or item.get("title") or "知识片段",
+                "snippet": str(item.get("snippet") or full_body)[:220],
             }
         )
+    summary_tags: list[str] = []
+    if len(search_queries) > 1:
+        summary_tags.append(f"{len(search_queries)} 路检索词")
+    if rerank_meta.get("applied"):
+        summary_tags.append("Rerank 精排")
+    tag_desc = f"（{' · '.join(summary_tags)}）" if summary_tags else ""
     return ToolResult(
         ok=True,
-        summary=f"知识库混合检索命中 {len(items)} 条证据",
+        summary=f"知识库混合检索{tag_desc}命中 {len(items)} 条证据",
         content="\n\n".join(lines),
         data=items,
         citations=citations,
+    )
+
+
+async def _handle_expand_chunk_context(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+    from backend.app import main as main_app
+
+    raw_chunk_id = args.get("chunk_id") or args.get("chunkId")
+    try:
+        chunk_id = int(raw_chunk_id)
+    except (TypeError, ValueError):
+        return ToolResult(ok=False, summary="缺少有效 chunk_id", content="请提供从检索结果中获得的整数 chunk_id。")
+
+    try:
+        window = max(1, min(int(args.get("window") or 1), 3))
+    except (TypeError, ValueError):
+        window = 1
+
+    with connect() as conn:
+        if not main_app._knowledge_mode_enabled(conn):
+            return ToolResult(
+                ok=False,
+                summary="当前处于基础阅读模式",
+                content="知识库模式未开启，请改用 `read_paper_pages` 或 `read_paper_section`。",
+            )
+        expanded = expand_chunk_neighbors(conn, chunk_id, window=window)
+
+    if not expanded:
+        return ToolResult(ok=False, summary=f"未找到知识块 #{chunk_id}", content=f"知识块 #{chunk_id} 不存在或已被更新重建。")
+
+    p_start = expanded.get("pageStart")
+    p_end = expanded.get("pageEnd") or p_start
+    page_span = (
+        f"第 {p_start}-{p_end} 页" if p_start and p_end and p_end != p_start else (f"第 {p_start} 页" if p_start else "页码未知")
+    )
+    sections_str = " / ".join(expanded.get("sectionTitles") or [])
+    header_parts = [f"论文《{expanded['paperTitle']}》(#{expanded['paperId']})", expanded["sourceType"], page_span]
+    if sections_str:
+        header_parts.append(f"章节：{sections_str}")
+    body = str(expanded.get("expandedText") or "")[:4500]
+    citation = {
+        "paperId": expanded["paperId"],
+        "paperTitle": expanded["paperTitle"],
+        "sourceType": expanded["sourceType"],
+        "chunkId": expanded["chunkId"],
+        "fileId": expanded.get("fileId"),
+        "fileName": expanded.get("fileName"),
+        "pageNumber": p_start,
+        "title": sections_str or expanded.get("title") or "扩展上下文",
+        "snippet": " ".join(body.split())[:220],
+    }
+    return ToolResult(
+        ok=True,
+        summary=f"展开知识块 #{chunk_id} 上下文（合并 {len(expanded['chunkIds'])} 个连续块，{page_span}）",
+        content=f"[{' | '.join(header_parts)} | 涵盖 chunk_ids={expanded['chunkIds']}]\n\n{body}",
+        data=expanded,
+        citations=[citation],
+    )
+
+
+async def _handle_list_research_topics(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+    from backend.app import main as main_app
+
+    query = str(args.get("query") or "").strip().casefold()
+    limit = max(1, min(int(args.get("limit") or 20), 50))
+    topics = main_app.list_research_topics()
+    if query:
+        topics = [
+            t
+            for t in topics
+            if query in str(t.get("name") or "").casefold()
+            or query in str(t.get("description") or "").casefold()
+            or query in str(t.get("summary") or "").casefold()
+        ]
+    selected = topics[:limit]
+    if not selected:
+        return ToolResult(ok=True, summary="暂无匹配的研究主题", content="本地库中暂无研究主题；需要沉淀跨文献综述时可调用 `save_topic_synthesis` 新建主题。", data=[])
+    lines = []
+    for idx, t in enumerate(selected, start=1):
+        has_summary = "已有综述" if str(t.get("summary") or "").strip() else "暂无综述"
+        lines.append(
+            f"{idx}. [主题 #{t['id']}] {t.get('name')}（{t.get('paperCount', 0)} 篇论文 | {has_summary}）\n"
+            f"   说明：{t.get('description') or '无'}"
+        )
+    return ToolResult(
+        ok=True,
+        summary=f"找到 {len(selected)} 个研究主题",
+        content="\n\n".join(lines),
+        data=[{"id": t["id"], "name": t.get("name"), "paperCount": t.get("paperCount", 0)} for t in selected],
     )
 
 
@@ -308,11 +465,16 @@ def register_knowledge_tools(registry: ToolRegistry) -> None:
             name="search_knowledge_base",
             group="knowledge_read",
             label="知识库混合检索",
-            description="在本地知识库中进行关键词+语义混合检索（可按单篇论文、集合或标签限定范围），返回带论文和页码的证据片段。",
+            description="在本地知识库中进行关键词+语义混合检索（支持传入中英双语 queries 列表，并可按单篇论文、集合或标签限定范围），返回带 chunk_id、论文、章节和页码的完整知识块。",
             parameters={
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "检索问题或关键词。"},
+                    "query": {"type": "string", "description": "主检索问题或关键词（中文或英文）。"},
+                    "queries": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "可选：扩展的多个检索表达（推荐同时传入中文和英文学术关键词，最多 4 条），将使用 RRF 自动融合排序。",
+                    },
                     "source_type": {
                         "type": "string",
                         "enum": ["all", "metadata", "text", "section", "annotation", "report"],
@@ -324,12 +486,50 @@ def register_knowledge_tools(registry: ToolRegistry) -> None:
                     "topic_id": {"type": "integer", "description": "可选：兼容历史研究主题 ID。"},
                     "limit": {"type": "integer", "description": "返回条数，默认 8。"},
                 },
-                "required": ["query"],
             },
             scopes=("paper", "topic", "library", "global"),
             requires_knowledge_mode=True,
             default_for_scopes=("paper", "topic", "library", "global"),
             handler=_handle_search_knowledge_base,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="expand_chunk_context",
+            group="knowledge_read",
+            label="展开知识块前后文",
+            description="根据检索返回的 chunk_id 拉取前后相邻知识块并拼接为连贯上下文（适合公式/实验表/跨段论证被切分时做 Small-to-Big 扩展）。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "chunk_id": {"type": "integer", "description": "知识块 ID（来自 search_knowledge_base 或 search_paper_context）。"},
+                    "window": {"type": "integer", "description": "前后各扩展的块数（1 到 3，默认 1）。"},
+                },
+                "required": ["chunk_id"],
+            },
+            scopes=("paper", "topic", "library", "global"),
+            requires_knowledge_mode=True,
+            default_for_scopes=("paper", "topic", "library", "global"),
+            handler=_handle_expand_chunk_context,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="list_research_topics",
+            group="knowledge_read",
+            label="列出研究主题",
+            description="查看本地已有的研究主题清单（含主题 ID、论文数量和是否已有综述），便于读取历史综述或归档新结论。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "可选：按主题名称或说明筛选。"},
+                    "limit": {"type": "integer", "description": "返回数量上限，默认 20。"},
+                },
+            },
+            scopes=("topic", "library", "global", "paper"),
+            requires_knowledge_mode=True,
+            default_for_scopes=("topic", "library", "global"),
+            handler=_handle_list_research_topics,
         )
     )
     registry.register(

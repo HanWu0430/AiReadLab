@@ -1218,6 +1218,9 @@ select:focus {
 }
 
 .filter-chip-row span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   max-width: 100%;
   min-height: 22px;
   border: 1px solid rgba(40, 122, 104, 0.18);
@@ -6828,7 +6831,7 @@ select:focus {
   position: fixed;
   left: 50%;
   bottom: 20px;
-  z-index: 20;
+  z-index: 12000;
   max-width: min(680px, calc(100vw - 32px));
   border-radius: 8px;
   background: #182230;
@@ -6888,6 +6891,8 @@ select:focus {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  isolation: isolate;
+  contain: layout paint;
 }
 
 .link-import-modal {
@@ -7018,6 +7023,10 @@ select:focus {
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
   padding-right: 4px;
+  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+  contain: layout paint;
 }
 
 .settings-content > .settings-grid {
@@ -7031,7 +7040,7 @@ select:focus {
   flex: 0 0 auto;
   margin-top: auto;
   border-top: 1px solid var(--line);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.86), rgba(250, 252, 251, 0.98));
+  background: var(--surface);
   padding-top: 12px;
 }
 
@@ -7550,6 +7559,48 @@ select:focus {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.embedding-progress-wrap {
+  display: grid;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.embedding-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(40, 122, 104, 0.14);
+  overflow: hidden;
+}
+
+.embedding-progress-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent, #287a68);
+  transition: width 0.25s ease;
+}
+
+.embedding-progress-meta {
+  color: var(--text-muted);
+  font-size: 0.74rem;
+}
+
+.reranker-toggle-field {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.reranker-toggle-field input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent, #287a68);
 }
 
 .embedding-failure-list {
@@ -10479,6 +10530,9 @@ button > span,
 .status-pill,
 .discovery-pdf-status,
 .filter-chip-row span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: 0;
   max-width: 100%;
   height: auto;

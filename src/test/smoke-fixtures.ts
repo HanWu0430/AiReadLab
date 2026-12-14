@@ -154,6 +154,7 @@ export function makeApiMock() {
     })),
     getSettings: vi.fn(async (): Promise<Settings> => ({ provider: "openai_compatible", model: "gpt-4.1-mini", workspaceMode: "knowledge" })),
     saveSettings: vi.fn(async (settings) => settings),
+    testRerankerSettings: vi.fn(async () => ({ ok: true, model: "Qwen3-Reranker-0.6B", elapsedMs: 12, topScore: 0.99, bottomScore: 0.01, rankingPassed: true, message: "Reranker 连接测试通过。" })),
     saveWorkspaceMode: vi.fn(async (workspaceMode) => ({ workspaceMode })),
     getKnowledgeDataSummary: vi.fn(async () => ({ chunks: 5, vectors: 0, failedVectors: 0, coveredPapers: 1 })),
     clearKnowledgeIndex: vi.fn(async () => ({

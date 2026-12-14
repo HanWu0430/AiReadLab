@@ -18,6 +18,10 @@ function actionTypeLabel(actionType: string): string {
       return "更新标签/状态";
     case "import_discovery_candidate":
       return "导入外部论文";
+    case "save_topic_synthesis":
+      return "沉淀研究综述";
+    case "add_papers_to_topic":
+      return "归入研究主题";
     case "skill_script":
       return "自定义 Skill 脚本";
     default:

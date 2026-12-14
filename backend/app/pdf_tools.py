@@ -224,6 +224,37 @@ def get_pdf_page_size(path: Path, page_number: int | None) -> tuple[float, float
         return None
 
 
+def extract_pdf_toc(path: Path) -> list[dict[str, Any]]:
+    """Extract embedded PDF outline bookmarks as normalized heading entries."""
+    try:
+        if not path.is_file():
+            return []
+    except OSError:
+        return []
+    try:
+        with _open_pdf_doc(path) as doc:
+            if doc is None or len(doc) == 0:
+                return []
+            raw_toc = doc.get_toc(simple=True) or []
+            total_pages = len(doc)
+    except Exception:
+        return []
+    entries: list[dict[str, Any]] = []
+    for item in raw_toc:
+        if not isinstance(item, (list, tuple)) or len(item) < 3:
+            continue
+        try:
+            level = max(1, min(int(item[0]), 4))
+            title = re.sub(r"\s+", " ", str(item[1] or "")).strip()
+            page = int(item[2])
+        except (TypeError, ValueError):
+            continue
+        if not title or len(title) > 120 or page < 1 or page > total_pages:
+            continue
+        entries.append({"level": level, "title": title, "page": page})
+    return entries
+
+
 def _read_pdf_metadata_title(path: Path) -> str | None:
     try:
         with _open_pdf_doc(path) as doc:

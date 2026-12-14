@@ -218,6 +218,8 @@ export type KnowledgeChunkItem = {
   fileId?: number | null;
   fileName?: string | null;
   pageNumber?: number | null;
+  pageEnd?: number | null;
+  sectionTitle?: string | null;
   title: string;
   content: string;
   snippet?: string;
@@ -225,6 +227,7 @@ export type KnowledgeChunkItem = {
   keywordScore?: number;
   semanticScore?: number;
   hybridScore?: number;
+  rerankScore?: number;
   contentHash: string;
   metadata: Record<string, unknown>;
   sourceUpdatedAt?: string | null;
@@ -239,6 +242,13 @@ export type KnowledgeChunkListResult = {
   status: KnowledgeChunkStatus;
   embedding?: KnowledgeEmbeddingStatus;
   semanticWarning?: string | null;
+  rerank?: {
+    enabled: boolean;
+    applied: boolean;
+    model?: string;
+    candidateCount?: number;
+    warning?: string | null;
+  };
   items: KnowledgeChunkItem[];
 };
 
@@ -252,6 +262,9 @@ export type KnowledgeEmbeddingStatus = {
   path?: string;
   batchSize: number;
   apiKeySet: boolean;
+  rerankerEnabled?: boolean;
+  rerankerConfigured?: boolean;
+  rerankerModel?: string;
   chunks: number;
   papers: number;
   embedded: number;
@@ -742,6 +755,15 @@ export type Settings = {
   embeddingDimension?: number;
   embeddingPath?: string;
   embeddingBatchSize?: number;
+  embeddingQueryInstruction?: string;
+  embeddingAutoIndex?: "off" | "local_only" | "always";
+  rerankerEnabled?: boolean;
+  rerankerBaseUrl?: string;
+  rerankerApiKey?: string;
+  rerankerApiKeySet?: boolean;
+  rerankerModel?: string;
+  rerankerPath?: string;
+  rerankerTopN?: number;
   workspaceMode?: WorkspaceMode | null;
   secretsBackend?: "keyring" | "database";
 };
@@ -770,6 +792,16 @@ export type EmbeddingTestResult = {
   configuredDimension?: number;
   dimensionMatched?: boolean | null;
   elapsedMs: number;
+  message: string;
+};
+
+export type RerankerTestResult = {
+  ok: boolean;
+  model?: string;
+  elapsedMs: number;
+  topScore?: number | null;
+  bottomScore?: number | null;
+  rankingPassed?: boolean;
   message: string;
 };
 

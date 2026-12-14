@@ -17,7 +17,14 @@ export const emptySettings: Settings = {
   embeddingModel: "text-embedding-3-small",
   embeddingDimension: 1536,
   embeddingPath: "/embeddings",
-  embeddingBatchSize: 32
+  embeddingBatchSize: 32,
+  embeddingQueryInstruction: "",
+  embeddingAutoIndex: "local_only",
+  rerankerEnabled: false,
+  rerankerBaseUrl: "",
+  rerankerModel: "",
+  rerankerPath: "/rerank",
+  rerankerTopN: 8
 };
 
 export const UI_FONT_SCALE: Record<NonNullable<Settings["uiFontScale"]>, string> = {
