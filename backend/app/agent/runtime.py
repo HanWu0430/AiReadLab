@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
@@ -260,7 +261,8 @@ def _build_system_prompt(
         "1. **证据优先，严禁编造**：回答论文内容、实验指标或跨论文对比前，先调用工具读取大纲、页码正文、批注或知识库证据；材料不足时必须明确指出“材料不足”，绝不编造不存在的结论或页码。",
         "2. **先检索定位、再邻域/按页精读**：跨库或长论文定位问题时，优先在 `search_knowledge_base` 或 `search_paper_context` 中同时传入中英双语检索词；若检索返回的知识块被公式或实验表截断，可调用 `expand_chunk_context(chunk_id=...)` 展开前后文或用 `read_paper_pages` 精读对应页码。若 `get_paper_outline` 返回 `hasParsedText=false`，请勿继续调用 `read_paper_pages` / `read_paper_section`，直接基于摘要、批注与知识库已有信息作答。",
         "3. **标注可追溯来源**：关键结论后尽量标明出处，例如 `[第 X 页]` 或 `[论文标题, 第 X 页]`。",
-        "4. **用清晰的中文 Markdown 组织回答**，结构紧凑、学术准确。",
+        "4. **外部文献检索与结构化筛选**：当用户希望从外部学术库查找、发现或筛选一批相关论文（尤其涉及主题调研、年份限定或指定篇数）时，优先调用 `search_and_rank_papers` 生成可交互的 `.papertable` 文献表，并在正文中简洁汇报扩展检索词、各源召回与去重漏斗统计、相关性分布及数据源限制说明，无需重复粘贴每篇长摘要。追问已有表内论文对比时可调用 `get_papertable`；当用户要求按研究方法、数据集、指标或自定义维度整理已有文献表时，调用 `add_papertable_columns` 动态抽列；当用户要求在已有表中剔除低分、仅保留有 PDF 或按条件筛选重排时，调用 `filter_papertable` 同步更新表格。",
+        "5. **用清晰的中文 Markdown 组织回答**，结构紧凑、学术准确。",
         "",
         "## 当前运行环境",
         f"- {scope_line}",
@@ -285,6 +287,10 @@ def _build_system_prompt(
         ep_parts.append(f"当前文献库标签筛选: {ephemeral_context['tagFilter']}")
     if ephemeral_context.get("libraryQuery"):
         ep_parts.append(f"当前文献库搜索词: {ephemeral_context['libraryQuery']}")
+    if ephemeral_context.get("activeTab") == "discovery":
+        ep_parts.append("当前位于外部文献发现（AI 文献检索）工作台")
+    if ephemeral_context.get("activePapertableId"):
+        ep_parts.append(f"当前正在查看文献表 ID: {ephemeral_context['activePapertableId']}")
     if ep_parts:
         lines.append(f"- 实时界面上下文：{'；'.join(ep_parts)}")
     if library_taxonomy_hint:
@@ -529,6 +535,8 @@ async def run_agent_turn_stream(
     tool_mode = str(agent_settings.get("toolMode") or "auto")
 
     all_citations: list[dict[str, Any]] = []
+    all_papertables: list[dict[str, Any]] = []
+    all_suggestions: list[str] = []
     accumulated_answer_parts: list[str] = []
     seen_tool_signatures: set[str] = set()
     turn_auto_parsed_paper_ids: set[int] = set()
@@ -577,7 +585,7 @@ async def run_agent_turn_stream(
                 knowledge_mode_enabled=knowledge_mode_enabled,
                 active_skill=active_skill,
                 extra_specs=extra_custom_specs,
-                max_tools=14,
+                max_tools=16,
             )
             spec_by_name = {spec.name: spec for spec in resolved_specs}
             openai_tools = [spec.to_openai_schema() for spec in resolved_specs]
@@ -730,6 +738,14 @@ async def run_agent_turn_stream(
                     )
                 else:
                     seen_tool_signatures.add(sig)
+                    progress_queue: asyncio.Queue[SSEEvent | None] = asyncio.Queue()
+
+                    async def _on_progress(phase: str, text: str) -> None:
+                        await progress_queue.put(("status", {"phase": phase, "text": text, "step": step}))
+
+                    async def _on_sse_event(event_name: str, data: dict[str, Any]) -> None:
+                        await progress_queue.put((event_name, data))
+
                     tool_ctx = ToolContext(
                         session_id=session_id,
                         turn_id=turn_id,
@@ -742,16 +758,30 @@ async def run_agent_turn_stream(
                         active_skill=active_skill,
                         skill_python_path=str(agent_settings.get("skillPythonPath") or ""),
                         on_activate_skill=_on_activate_skill,
+                        on_progress=_on_progress,
+                        on_sse_event=_on_sse_event,
                         auto_parsed_paper_ids=turn_auto_parsed_paper_ids,
                     )
-                    try:
-                        result = await spec.handler(tool_ctx, tc.arguments)
-                    except Exception as exc:
-                        result = ToolResult(
-                            ok=False,
-                            summary=f"工具执行出错：{exc}",
-                            content=f"工具 `{tc.name}` 执行异常：{exc}",
-                        )
+
+                    async def _run_tool_task() -> ToolResult:
+                        try:
+                            return await spec.handler(tool_ctx, tc.arguments)
+                        except Exception as exc:
+                            return ToolResult(
+                                ok=False,
+                                summary=f"工具执行出错：{exc}",
+                                content=f"工具 `{tc.name}` 执行异常：{exc}",
+                            )
+                        finally:
+                            await progress_queue.put(None)
+
+                    tool_task = asyncio.create_task(_run_tool_task())
+                    while True:
+                        progress_evt = await progress_queue.get()
+                        if progress_evt is None:
+                            break
+                        yield progress_evt
+                    result = await tool_task
 
                 duration_ms = int((time.monotonic() - started_mono) * 1000)
                 status_str = "success" if result.ok else "error"
@@ -797,6 +827,21 @@ async def run_agent_turn_stream(
 
                 if result.executed_action:
                     yield ("action_executed", result.executed_action)
+
+                if result.papertables:
+                    for pt in result.papertables:
+                        all_papertables.append(pt)
+                        yield ("papertable_created", pt)
+
+                if result.updated_papertables:
+                    for pt in result.updated_papertables:
+                        yield ("papertable_updated", pt)
+
+                if result.suggestions:
+                    for sugg in result.suggestions:
+                        clean_sugg = str(sugg or "").strip()
+                        if clean_sugg and clean_sugg not in all_suggestions:
+                            all_suggestions.append(clean_sugg)
 
                 llm_messages.append(
                     {
@@ -900,7 +945,7 @@ async def run_agent_turn_stream(
         conn.execute(
             """
             UPDATE agent_messages
-            SET content = ?, active_skill_id = ?, citations_json = ?,
+            SET content = ?, active_skill_id = ?, citations_json = ?, suggestions_json = ?,
                 provider = ?, model = ?, status = ?, error = ?
             WHERE id = ?
             """,
@@ -908,6 +953,7 @@ async def run_agent_turn_stream(
                 final_content,
                 active_skill.id if active_skill else None,
                 json_dump(all_citations),
+                json_dump(all_suggestions),
                 final_provider,
                 final_model,
                 final_status,
@@ -922,6 +968,8 @@ async def run_agent_turn_stream(
     if error_message:
         yield ("error", {"message": error_message, "recoverable": True})
     else:
+        if all_suggestions and not cancelled:
+            yield ("suggestions", {"items": all_suggestions})
         yield (
             "turn_done",
             {
@@ -934,5 +982,6 @@ async def run_agent_turn_stream(
                 "steps": step_count,
                 "usedFallback": used_fallback,
                 "citationCount": len(all_citations),
+                "papertableCount": len(all_papertables),
             },
         )

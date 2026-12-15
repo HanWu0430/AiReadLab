@@ -1,0 +1,1563 @@
+/* ==========================================================================
+   AiReadLab · Logically-Inspired Paper Reader Design System
+   Three-layer token architecture (Primitive -> Semantic -> Component)
+   Scoped cleanly to .app-layout--reading and .reader-logically.
+   ========================================================================== */
+
+/* ---------- Layer 1: Primitive Tokens ---------- */
+:root {
+  --lg-p-white: #ffffff;
+  --lg-p-gray-25: #fbfbfb;
+  --lg-p-gray-50: #fafafa;
+  --lg-p-gray-100: #f4f4f6;
+  --lg-p-gray-150: #efeff1;
+  --lg-p-gray-200: #e4e4e7;
+  --lg-p-gray-300: #d4d4d8;
+  --lg-p-gray-400: #a1a1aa;
+  --lg-p-gray-500: #71717a;
+  --lg-p-gray-600: #52525b;
+  --lg-p-gray-700: #3f3f46;
+  --lg-p-gray-900: #18181b;
+  --lg-p-charcoal: #272d2b;
+
+  --lg-p-blue-50: #e0ecff;
+  --lg-p-blue-600: #2563eb;
+  --lg-p-violet-50: #ede9fe;
+  --lg-p-violet-100: #e1d8ff;
+  --lg-p-violet-200: #ddd6fe;
+  --lg-p-violet-700: #6d28d9;
+  --lg-p-red-600: #dc2626;
+  --lg-p-red-50: #fef2f2;
+
+  --lg-p-space-1: 4px;
+  --lg-p-space-2: 8px;
+  --lg-p-space-3: 12px;
+  --lg-p-space-4: 16px;
+  --lg-p-space-5: 20px;
+  --lg-p-space-6: 24px;
+
+  --lg-p-radius-sm: 6px;
+  --lg-p-radius-md: 8px;
+  --lg-p-radius-lg: 10px;
+  --lg-p-radius-xl: 12px;
+  --lg-p-radius-full: 999px;
+
+  --lg-p-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+}
+
+/* ---------- Layer 2: Semantic Tokens (Scoped to Reading View) ---------- */
+.app-layout--reading {
+  --bg: var(--lg-p-gray-150);
+  --surface: var(--lg-p-white);
+  --surface-soft: var(--lg-p-gray-50);
+  --surface-muted: var(--lg-p-gray-100);
+  --surface-sidebar: var(--lg-p-gray-25);
+  --surface-hover: var(--lg-p-gray-100);
+  --surface-glass: var(--lg-p-white);
+
+  --line: var(--lg-p-gray-200);
+  --line-subtle: #ededf0;
+  --line-strong: var(--lg-p-gray-300);
+
+  --text: var(--lg-p-gray-900);
+  --text-muted: var(--lg-p-gray-600);
+  --text-soft: var(--lg-p-gray-500);
+
+  --accent: var(--lg-p-violet-700);
+  --accent-strong: var(--lg-p-violet-700);
+  --accent-soft: var(--lg-p-violet-50);
+
+  --lg-canvas-bg: var(--lg-p-gray-150);
+  --lg-surface: var(--lg-p-white);
+  --lg-sidebar-bg: var(--lg-p-gray-25);
+  --lg-subtle-bg: var(--lg-p-gray-100);
+  --lg-hover-bg: #ececef;
+
+  --lg-ink-primary: var(--lg-p-gray-900);
+  --lg-ink-secondary: var(--lg-p-gray-600);
+  --lg-ink-muted: var(--lg-p-gray-500);
+  --lg-ink-placeholder: var(--lg-p-gray-400);
+
+  --lg-cta-bg: var(--lg-p-charcoal);
+  --lg-cta-hover: var(--lg-p-gray-900);
+
+  --lg-tool-active-bg: var(--lg-p-blue-50);
+  --lg-tool-active-fg: var(--lg-p-blue-600);
+
+  --lg-ai-bg: var(--lg-p-violet-50);
+  --lg-ai-bg-hover: var(--lg-p-violet-100);
+  --lg-ai-border: var(--lg-p-violet-200);
+  --lg-ai-fg: var(--lg-p-violet-700);
+
+  --lg-border: var(--lg-p-gray-200);
+  --lg-border-strong: var(--lg-p-gray-300);
+
+  --lg-shadow-xs: 0 1px 2px rgba(9, 9, 11, 0.04);
+  --lg-shadow-card: 0 1px 2px rgba(9, 9, 11, 0.035);
+  --lg-shadow-tab: 0 1px 3px rgba(9, 9, 11, 0.08), 0 1px 1px rgba(9, 9, 11, 0.04);
+  --lg-shadow-popover: 0 12px 32px rgba(9, 9, 11, 0.11), 0 2px 6px rgba(9, 9, 11, 0.05);
+  --lg-shadow-page: 0 1px 4px rgba(9, 9, 11, 0.06), 0 8px 24px rgba(9, 9, 11, 0.04);
+  --focus: 0 0 0 2px rgba(24, 24, 27, 0.06);
+
+  font-family: var(--lg-p-font-sans);
+  background: var(--lg-canvas-bg);
+  color: var(--lg-ink-primary);
+}
+
+/* ---------- Layer 3: App Chrome Bar in Reading View ---------- */
+.app-layout--reading .app-shell.app-shell-tabs {
+  background: var(--lg-canvas-bg);
+}
+
+.app-layout--reading .app-chrome-bar {
+  height: 40px;
+  min-height: 40px;
+  padding: 0 14px;
+  background: var(--lg-surface);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: 1px solid var(--lg-border);
+  box-shadow: none;
+}
+
+.app-layout--reading .chrome-back-btn,
+.app-layout--reading .chrome-nav-link,
+.app-layout--reading .chrome-action-btn {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--lg-p-radius-md);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--lg-ink-secondary);
+  box-shadow: none;
+  font-size: 12.5px;
+  font-weight: 500;
+  gap: 5px;
+}
+
+.app-layout--reading .chrome-back-btn:hover,
+.app-layout--reading .chrome-nav-link:hover,
+.app-layout--reading .chrome-action-btn:hover {
+  background: var(--lg-subtle-bg);
+  border-color: transparent;
+  color: var(--lg-ink-primary);
+  box-shadow: none;
+}
+
+.app-layout--reading .chrome-action-btn.active {
+  background: var(--lg-ai-bg);
+  border-color: var(--lg-ai-border);
+  color: var(--lg-ai-fg);
+}
+
+.app-layout--reading .chrome-reading-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.app-layout--reading .chrome-action-badge {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--lg-p-radius-full);
+  background: var(--lg-ai-fg);
+  color: var(--lg-p-white);
+  font-size: 10.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.app-layout--reading .chrome-divider {
+  height: 14px;
+  background: var(--lg-border);
+}
+
+.app-layout--reading .app-chrome-bar .workspace-tab {
+  height: 28px;
+  min-height: 28px;
+  border-radius: var(--lg-p-radius-md);
+  padding: 0 8px 0 9px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--lg-ink-muted);
+}
+
+.app-layout--reading .app-chrome-bar .workspace-tab:hover {
+  background: var(--lg-subtle-bg);
+  color: var(--lg-ink-primary);
+}
+
+.app-layout--reading .app-chrome-bar .workspace-tab.active {
+  max-width: 340px;
+  background: var(--lg-subtle-bg);
+  border-color: var(--lg-border);
+  color: var(--lg-ink-primary);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+/* ---------- Workspace Two-Column Default Grid ---------- */
+.workspace.reader-logically {
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 348px;
+  background: var(--lg-canvas-bg);
+  transition: grid-template-columns 0.18s ease;
+}
+
+.workspace.reader-logically.assistant-collapsed {
+  grid-template-columns: minmax(0, 1fr) 0;
+}
+
+.workspace.reader-logically.reader-focus-mode,
+.workspace.reader-logically.reader-focus-mode.assistant-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.workspace.reader-logically .pdf-column {
+  min-width: 0;
+  min-height: 0;
+  background: var(--lg-canvas-bg);
+  container-type: inline-size;
+  container-name: pdfcol;
+}
+
+/* ---------- Top Reader Toolbar (Logically Three-Zone Chrome) ---------- */
+.workspace.reader-logically .pdf-toolbar {
+  min-height: 46px;
+  height: auto;
+  padding: 7px 14px;
+  background: var(--lg-surface);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: 1px solid var(--lg-border);
+  box-shadow: none;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  overflow: visible;
+  position: relative;
+  z-index: 30;
+}
+
+.workspace.reader-logically .pdf-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.workspace.reader-logically .pdf-toolbar-left {
+  gap: 6px;
+}
+
+.workspace.reader-logically .pdf-toolbar-center {
+  gap: 4px;
+  margin: 0 auto;
+}
+
+.workspace.reader-logically .pdf-toolbar-right-actions {
+  gap: 6px;
+  margin-left: 0;
+}
+
+/* Outlined pill buttons (+ 新建批注, 目录, AI 助手) */
+.workspace.reader-logically .pdf-toolbar .lg-toolbar-pill {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: var(--lg-p-radius-md);
+  border: 1px solid var(--lg-border);
+  background: var(--lg-surface);
+  color: var(--lg-ink-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  gap: 5px;
+  box-shadow: var(--lg-shadow-xs);
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.workspace.reader-logically .pdf-toolbar .lg-toolbar-pill:hover:not(:disabled) {
+  background: var(--lg-subtle-bg);
+  border-color: var(--lg-border-strong);
+  color: var(--lg-ink-primary);
+}
+
+.workspace.reader-logically .pdf-toolbar .lg-toolbar-pill.active {
+  background: var(--lg-subtle-bg);
+  border-color: var(--lg-border-strong);
+  color: var(--lg-ink-primary);
+}
+
+.workspace.reader-logically .pdf-toolbar .lg-toolbar-pill.lg-ai-toggle.active {
+  background: var(--lg-ai-bg);
+  border-color: var(--lg-ai-border);
+  color: var(--lg-ai-fg);
+}
+
+.workspace.reader-logically .pdf-toolbar .lg-toolbar-pill.epdf-toolbar-jumpback {
+  background: var(--lg-tool-active-bg);
+  border-color: transparent;
+  color: var(--lg-tool-active-fg);
+  box-shadow: none;
+}
+
+/* Ghost icon buttons in toolbar */
+.workspace.reader-logically .pdf-toolbar .toolbar-icon-btn {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--lg-ink-secondary);
+  box-shadow: none;
+}
+
+.workspace.reader-logically .pdf-toolbar .toolbar-icon-btn:hover:not(:disabled) {
+  background: var(--lg-subtle-bg);
+  border-color: transparent;
+  color: var(--lg-ink-primary);
+}
+
+.workspace.reader-logically .pdf-toolbar .toolbar-icon-btn.active,
+.workspace.reader-logically .pdf-toolbar .toolbar-icon-btn.selected {
+  background: var(--lg-tool-active-bg);
+  color: var(--lg-tool-active-fg);
+  border-color: transparent;
+}
+
+/* Segmented reading tools (no heavy border container) */
+.workspace.reader-logically .toolbar-segmented-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+
+.workspace.reader-logically .pdf-toolbar .toolbar-segmented-tools .toolbar-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+
+.workspace.reader-logically .pdf-toolbar .toolbar-segmented-tools .toolbar-icon-btn.active {
+  background: var(--lg-tool-active-bg);
+  color: var(--lg-tool-active-fg);
+  box-shadow: none;
+}
+
+.workspace.reader-logically .toolbar-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--lg-border);
+  margin: 0 4px;
+}
+
+/* Page Stepper */
+.workspace.reader-logically .page-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--lg-ink-muted);
+}
+
+.workspace.reader-logically .pdf-toolbar .page-input {
+  width: 34px;
+  height: 26px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: var(--lg-p-radius-sm);
+  background: var(--lg-subtle-bg);
+  color: var(--lg-ink-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: center;
+}
+
+.workspace.reader-logically .pdf-toolbar .page-input:focus {
+  background: var(--lg-surface);
+  border-color: var(--lg-border-strong);
+  box-shadow: var(--focus);
+}
+
+.workspace.reader-logically .page-total {
+  color: var(--lg-ink-muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+/* Zoom select */
+.workspace.reader-logically .lg-zoom-select {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  border: 1px solid var(--lg-border);
+  border-radius: 7px;
+  background: var(--lg-surface);
+  padding: 0 6px;
+}
+
+.workspace.reader-logically .lg-zoom-select select {
+  border: none;
+  background: transparent;
+  color: var(--lg-ink-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  height: 26px;
+  padding: 0 4px 0 2px;
+  cursor: pointer;
+  outline: none;
+  box-shadow: none;
+}
+
+/* Right toolbar search input */
+.workspace.reader-logically .lg-toolbar-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  width: 176px;
+  padding: 0 9px;
+  border-radius: var(--lg-p-radius-md);
+  border: 1px solid var(--lg-border);
+  background: var(--lg-subtle-bg);
+  color: var(--lg-ink-muted);
+  transition: width 0.16s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.workspace.reader-logically .lg-toolbar-search.has-query,
+.workspace.reader-logically .lg-toolbar-search:focus-within {
+  width: 236px;
+  background: var(--lg-surface);
+  border-color: var(--lg-border-strong);
+  box-shadow: 0 0 0 2px rgba(24, 24, 27, 0.05);
+}
+
+.workspace.reader-logically .lg-toolbar-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 12.5px;
+  color: var(--lg-ink-primary);
+  box-shadow: none;
+}
+
+.workspace.reader-logically .lg-toolbar-search input::placeholder {
+  color: var(--lg-ink-placeholder);
+}
+
+.workspace.reader-logically .lg-toolbar-search input:focus {
+  box-shadow: none;
+}
+
+.workspace.reader-logically .search-count-badge {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  color: var(--lg-ink-muted);
+  background: var(--lg-subtle-bg);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.workspace.reader-logically .pdf-toolbar .search-nav-btn,
+.workspace.reader-logically .pdf-toolbar .search-close-btn {
+  width: 18px;
+  min-width: 18px;
+  height: 18px;
+  min-height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--lg-ink-muted);
+}
+
+.workspace.reader-logically .pdf-toolbar .search-nav-btn:hover,
+.workspace.reader-logically .pdf-toolbar .search-close-btn:hover {
+  background: var(--lg-subtle-bg);
+  color: var(--lg-ink-primary);
+}
+
+/* Read status pill in toolbar */
+.workspace.reader-logically .pdf-toolbar .toolbar-pills-select {
+  height: 30px;
+  border: 1px solid var(--lg-border);
+  border-radius: var(--lg-p-radius-md);
+  background: var(--lg-surface);
+  padding: 0 6px;
+}
+
+.workspace.reader-logically .pdf-toolbar .toolbar-pills-select select {
+  height: 26px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--lg-ink-secondary);
+  padding: 0 2px;
+}
+
+/* ---------- Toolbar Popovers (Nav & Search Results) ---------- */
+.workspace.reader-logically .lg-nav-popover,
+.workspace.reader-logically .lg-search-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  z-index: 60;
+  background: var(--lg-surface);
+  border: 1px solid var(--lg-border);
+  border-radius: var(--lg-p-radius-xl);
+  box-shadow: var(--lg-shadow-popover);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.workspace.reader-logically .lg-nav-popover {
+  left: 0;
+  width: 312px;
+  max-height: min(560px, 72vh);
+}
+
+.workspace.reader-logically .lg-search-popover {
+  right: 0;
+  width: 320px;
+  max-height: min(460px, 65vh);
+}
+
+.workspace.reader-logically .lg-nav-popover-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+  padding: 4px;
+  margin: 10px 10px 8px;
+  border-radius: 9px;
+  background: var(--lg-subtle-bg);
+}
+
+.workspace.reader-logically .lg-nav-popover-tabs button {
+  height: 27px;
+  min-height: 27px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--lg-ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 0 4px;
+  box-shadow: none;
+}
+
+.workspace.reader-logically .lg-nav-popover-tabs button.selected {
+  background: var(--lg-surface);
+  color: var(--lg-ink-primary);
+  font-weight: 600;
+  box-shadow: var(--lg-shadow-tab);
+}
+
+.workspace.reader-logically .lg-nav-popover-body,
+.workspace.reader-logically .lg-search-popover .pdf-search-result-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 10px 10px;
+}
+
+.workspace.reader-logically .lg-search-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid var(--line-subtle);
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--lg-ink-primary);
+}
+
+.workspace.reader-logically .lg-nav-popover-body button,
+.workspace.reader-logically .lg-search-popover .pdf-search-result-list button {
+  min-height: 38px;
+  border: 1px solid transparent;
+  border-radius: var(--lg-p-radius-md);
+  background: transparent;
+  padding: 6px 8px;
+  text-align: left;
+  white-space: normal;
+}
+
+.workspace.reader-logically .lg-nav-popover-body button:hover:not(:disabled),
+.workspace.reader-logically .lg-search-popover .pdf-search-result-list button:hover:not(:disabled) {
+  background: var(--lg-subtle-bg);
+  border-color: transparent;
+}
+
+.workspace.reader-logically .lg-nav-popover-body button.selected,
+.workspace.reader-logically .lg-search-popover .pdf-search-result-list button.selected {
+  background: var(--lg-tool-active-bg);
+  border-color: transparent;
+  color: var(--lg-tool-active-fg);
+  box-shadow: none;
+}
+
+.workspace.reader-logically .toolbar-dropdown-menu {
+  border: 1px solid var(--lg-border);
+  border-radius: var(--lg-p-radius-lg);
+  background: var(--lg-surface);
+  box-shadow: var(--lg-shadow-popover);
+  padding: 6px;
+}
+
+.workspace.reader-logically .toolbar-dropdown-menu button {
+  height: 30px;
+  border-radius: var(--lg-p-radius-sm);
+  font-size: 12.5px;
+  font-weight: 450;
+  color: var(--lg-ink-primary);
+}
+
+.workspace.reader-logically .toolbar-dropdown-menu button:hover:not(:disabled) {
+  background: var(--lg-subtle-bg);
+}
+
+.workspace.reader-logically .toolbar-dropdown-menu button.selected {
+  background: var(--lg-tool-active-bg);
+  color: var(--lg-tool-active-fg);
+  font-weight: 600;
+}
+
+/* ---------- PDF Stage Canvas (Clean Cool-Neutral #efeff1, No Gridlines) ---------- */
+.workspace.reader-logically .pdf-stage.epdf-stage-host,
+.workspace.reader-logically .pdf-stage.epdf-stage-host.epdf-theme-light,
+.workspace.reader-logically.reader-focus-mode .pdf-stage.epdf-stage-host,
+.workspace.reader-logically.reader-focus-mode .pdf-stage.epdf-stage-host.epdf-theme-light {
+  background: var(--lg-canvas-bg);
+  background-image: none;
+}
+
+.workspace.reader-logically .pdf-stage.epdf-stage-host.epdf-theme-warm,
+.workspace.reader-logically.reader-focus-mode .pdf-stage.epdf-stage-host.epdf-theme-warm {
+  background: #ebe2ce;
+  background-image: none;
+}
+
+.workspace.reader-logically .pdf-stage.epdf-stage-host.epdf-theme-dark,
+.workspace.reader-logically.reader-focus-mode .pdf-stage.epdf-stage-host.epdf-theme-dark {
+  background: #14171c;
+  background-image: none;
+}
+
+.workspace.reader-logically .pdf-placeholder {
+  margin: auto;
+  width: min(460px, calc(100% - 32px));
+  min-height: 220px;
+  padding: 28px 24px;
+  border: 1px solid var(--lg-border);
+  border-radius: var(--lg-p-radius-xl);
+  background: var(--lg-surface);
+  color: var(--lg-ink-secondary);
+  box-shadow: var(--lg-shadow-card);
+  gap: 8px;
+}
+
+.workspace.reader-logically .pdf-placeholder.pdf-placeholder-remote,
+.workspace.reader-logically .pdf-placeholder.pdf-placeholder-empty {
+  border-style: dashed;
+  border-color: var(--lg-border-strong);
+}
+
+.workspace.reader-logically .pdf-placeholder.pdf-placeholder-slow {
+  background: #fffcf5;
+  border-color: #fde68a;
+}
+
+.workspace.reader-logically .pdf-placeholder.pdf-placeholder-error {
+  background: var(--lg-p-red-50);
+  border-color: #fecaca;
+}
+
+.workspace.reader-logically .pdf-placeholder > svg {
+  color: var(--lg-ink-muted);
+  margin-bottom: 2px;
+}
+
+.workspace.reader-logically .pdf-placeholder strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--lg-ink-primary);
+}
+
+.workspace.reader-logically .pdf-placeholder span {
+  max-width: 360px;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.55;
+  color: var(--lg-ink-muted);
+}
+
+.workspace.reader-logically .pdf-placeholder-actions {
+  margin-top: 6px;
+  gap: 8px;
+}
+
+.workspace.reader-logically .pdf-placeholder-actions button,
+.workspace.reader-logically .pdf-placeholder-actions .button-link {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: var(--lg-p-radius-md);
+  border: 1px solid var(--lg-border);
+  background: var(--lg-surface);
+  color: var(--lg-ink-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: var(--lg-shadow-xs);
+  transform: none;
+}
+
+.workspace.reader-logically .pdf-placeholder-actions button:hover:not(:disabled),
+.workspace.reader-logically .pdf-placeholder-actions .button-link:hover {
+  background: var(--lg-subtle-bg);
+  border-color: var(--lg-border-strong);
+  box-shadow: var(--lg-shadow-xs);
+  transform: none;
+}
+
+.workspace.reader-logically .pdf-placeholder-actions button.primary-action {
+  border: none;
+  background: var(--lg-cta-bg);
+  color: var(--lg-p-white);
+}
+
+.workspace.reader-logically .pdf-placeholder-actions button.primary-action:hover:not(:disabled) {
+  background: var(--lg-cta-hover);
+  border: none;
+}
+
+.workspace.reader-logically .epdf-jump-back-pill {
+  border-color: var(--lg-border);
+  background: var(--lg-surface);
+  color: var(--lg-tool-active-fg);
+  box-shadow: var(--lg-shadow-popover);
+}
+
+/* ---------- Right Inspector Panel (Logically Info / Notes Style) ---------- */
+.workspace.reader-logically .assistant-pane {
+  background: var(--lg-surface);
+  border-left: 1px solid var(--lg-border);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.workspace.reader-logically .lg-inspector-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px 10px;
+  background: var(--lg-surface);
+  border-bottom: 1px solid var(--line-subtle);
+  flex-shrink: 0;
+}
+
+.workspace.reader-logically .lg-inspector-top .assistant-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  margin: 0;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--lg-subtle-bg);
+  border: none;
+}
+
+.workspace.reader-logically .lg-inspector-top .assistant-tabs button {
+  height: 29px;
+  min-height: 29px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--lg-ink-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 0 8px;
+  gap: 6px;
+  box-shadow: none;
+}
+
+.workspace.reader-logically .lg-inspector-top .assistant-tabs button:hover {
+  background: transparent;
+  color: var(--lg-ink-primary);
+}
+
+.workspace.reader-logically .lg-inspector-top .assistant-tabs button.selected {
+  background: var(--lg-surface);
+  color: var(--lg-ink-primary);
+  font-weight: 600;
+  box-shadow: var(--lg-shadow-tab);
+  border: none;
+}
+
+.workspace.reader-logically .lg-tab-count {
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: var(--lg-p-radius-full);
+  background: var(--lg-subtle-bg);
+  color: var(--lg-ink-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.workspace.reader-logically .lg-inspector-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.workspace.reader-logically .lg-busy-badge {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--lg-tool-active-fg);
+  background: var(--lg-tool-active-bg);
+  padding: 2px 7px;
+  border-radius: var(--lg-p-radius-full);
+  white-space: nowrap;
+}
+
+.workspace.reader-logically .lg-inspector-top .collapse-button {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: var(--lg-ink-muted);
+}
+
+.workspace.reader-logically .lg-inspector-top .collapse-button:hover {
+  background: var(--lg-subtle-bg);
+  color: var(--lg-ink-primary);
+}
+
+/* Quick Translation Card */
+.workspace.reader-logically .quick-translation-card {
+  margin: 10px 14px 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--lg-border);
+  border-left: 3px solid var(--lg-tool-active-fg);
+  border-radius: var(--lg-p-radius-lg);
+  background: var(--lg-p-gray-50);
+  box-shadow: none;
+}
+
+.workspace.reader-logically .quick-translation-actions button {
+  border-radius: var(--lg-p-radius-sm);
+  border: 1px solid var(--lg-border);
+  background: var(--lg-surface);
+  color: var(--lg-ink-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.workspace.reader-logically .quick-translation-actions button:hover {
+  background: var(--lg-subtle-bg);
+}
+
+/* Inspector Workspace Scroller */
+.workspace.reader-logically .assistant-workspace {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px 16px;
+  background: var(--lg-surface);
+}
+
+.workspace.reader-logically .assistant-workspace .panel {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+  box-shadow: none;
+  gap: 12px;
+}
+
+/* ---------- Notes / Annotations Tab (Logically Exact Style) ---------- */
+.workspace.reader-logically .lg-notes-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  gap: 12px;
+}
+
+.workspace.reader-logically .lg-notes-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.workspace.reader-logically .lg-notes-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.workspace.reader-logically .lg-notes-search-box {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+  border-radius: var(--lg-p-radius-md);
+  border: 1px solid transparent;
+  background: var(--lg-subtle-bg);
+  color: var(--lg-ink-muted);
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.workspace.reader-logically .lg-notes-search-box:focus-within {
+  background: var(--lg-surface);
+  border-color: var(--lg-border-strong);
+  box-shadow: 0 0 0 2px rgba(24, 24, 27, 0.05);
+}
+
+.workspace.reader-logically .lg-notes-search-box input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 12.5px;
+  color: var(--lg-ink-primary);
+  box-shadow: none;
+}
+
+.workspace.reader-logically .lg-notes-search-box input::placeholder {
+  color: var(--lg-ink-placeholder);
+}
+
+.workspace.reader-logically .lg-notes-search-box input:focus {
+  box-shadow: none;
+}
+
+.workspace.reader-logically .lg-clear-input-btn {
+  width: 18px;
+  min-width: 18px;
+  height: 18px;
+  min-height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--lg-ink-muted);
+  box-shadow: none;
+}
+
+.workspace.reader-logically .lg-clear-input-btn:hover {
+  background: var(--lg-hover-bg);
+  color: var(--lg-ink-primary);
+}
+
+.workspace.reader-logically .lg-notes-export-btn {
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: var(--lg-p-radius-md);
+  border: 1px solid var(--lg-border);
+  background: var(--lg-surface);
+  color: var(--lg-ink-secondary);
+  box-shadow: none;
+}
+
+.workspace.reader-logically .lg-notes-export-btn:hover:not(:disabled) {
+  background: var(--lg-subtle-bg);
+  color: var(--lg-ink-primary);
+}
+
+/* Color Filter Dots */
+.workspace.reader-logically .lg-color-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.workspace.reader-logically .lg-color-filter-label {
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--lg-ink-muted);
+  white-space: nowrap;
+}
+
+.workspace.reader-logically .lg-color-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.workspace.reader-logically .lg-color-dot {
+  width: 13px;
+  min-width: 13px;
+  height: 13px;
+  min-height: 13px;
+  padding: 0;
+  border-radius: var(--lg-p-radius-full);
+  border: 1px solid rgba(9, 9, 11, 0.14);
+  box-shadow: none;
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.workspace.reader-logically .lg-color-dot:hover {
+  transform: scale(1.16);
+}
+
+.workspace.reader-logically .lg-color-dot.active {
+  transform: scale(1.14);
+  box-shadow: 0 0 0 2px var(--lg-surface), 0 0 0 3.5px var(--lg-ink-primary);
+}
+
+.workspace.reader-logically .lg-filter-reset {
+  min-height: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 5px;
+  background: var(--lg-subtle-bg);
+  color: var(--lg-ink-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.workspace.reader-logically .lg-filter-reset:hover {
+  background: var(--lg-hover-bg);
+  color: var(--lg-ink-primary);
+}
+
+/* Centered Empty State (Logically "Write your first note") */
+.workspace.reader-logically .lg-notes-empty {
+  flex: 1 1 auto;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 6px;
+  padding: 28px 16px;
+  color: var(--lg-ink-muted);
+}
+
+.workspace.reader-logically .lg-notes-empty svg {
+  color: var(--lg-ink-secondary);
+  margin-bottom: 2px;
+}
+
+.workspace.reader-logically .lg-notes-empty strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--lg-ink-primary);
+}
+
+.workspace.reader-logically .lg-notes-empty span {
+  max-width: 240px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--lg-ink-muted);
+}
+
+/* Annotation Cards */
+.workspace.reader-logically .lg-notes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.workspace.reader-logically .lg-annotation-card {
+  border: 1px solid var(--lg-border);
+  border-radius: var(--lg-p-radius-lg);
+  background: var(--lg-surface);
+  padding: 11px 12px;
+  box-shadow: var(--lg-shadow-card);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.workspace.reader-logically .lg-annotation-card:hover {
+  border-color: var(--lg-border-strong);
+  box-shadow: 0 2px 8px rgba(9, 9, 11, 0.05);
+}
+
+.workspace.reader-logically .lg-annotation-card .annotation-card-header {
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.workspace.reader-logically .lg-annotation-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--lg-ink-muted);
+}
+
+.workspace.reader-logically .lg-annotation-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--lg-p-radius-full);
+  border: 1px solid rgba(9, 9, 11, 0.14);
+  flex-shrink: 0;
+}
+
+.workspace.reader-logically .lg-annotation-card .annotation-actions {
+  gap: 3px;
+}
+
+.workspace.reader-logically .lg-annotation-card .annotation-actions button {
+  min-height: 24px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--lg-p-radius-sm);
+  background: transparent;
+  color: var(--lg-ink-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.workspace.reader-logically .lg-annotation-card .annotation-actions button:hover {
+  background: var(--lg-subtle-bg);
+  color: var(--lg-ink-primary);
+}
+
+.workspace.reader-logically .lg-annotation-card .annotation-actions button.danger-button:hover {
+  background: var(--lg-p-red-50);
+  color: var(--lg-p-red-600);
+}
+
+.workspace.reader-logically .lg-annotation-quote {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--lg-ink-primary);
+}
+
+.workspace.reader-logically .lg-annotation-translation {
+  margin: 7px 0 0;
+  padding: 6px 8px;
+  border-left: 2px solid var(--lg-border-strong);
+  border-radius: 0 var(--lg-p-radius-sm) var(--lg-p-radius-sm) 0;
+  background: var(--lg-p-gray-50);
+  color: var(--lg-p-gray-700);
+  font-size: 12.5px;
+  line-height: 1.5;
+  font-style: normal;
+  display: block;
+}
+
+.workspace.reader-logically .lg-annotation-note {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--lg-ink-secondary);
+  display: block;
+}
+
+/* ---------- Bottom Quick Note & Ask AI Composer ---------- */
+.workspace.reader-logically .lg-inspector-composer {
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--line-subtle);
+  background: var(--lg-surface);
+  flex-shrink: 0;
+}
+
+.workspace.reader-logically .lg-quick-note-box {
+  border: 1px solid var(--lg-border);
+  border-radius: var(--lg-p-radius-xl);
+  background: var(--lg-surface);
+  padding: 8px 10px;
+  box-shadow: var(--lg-shadow-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.workspace.reader-logically .lg-quick-note-box:focus-within {
+  border-color: var(--lg-border-strong);
+  box-shadow: 0 0 0 2px rgba(24, 24, 27, 0.05);
+}
+
+.workspace.reader-logically .lg-quick-note-box textarea {
+  min-height: 38px;
+  max-height: 100px;
+  border: none;
+  background: transparent;
+  padding: 2px 2px;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--lg-ink-primary);
+  resize: none;
+  box-shadow: none;
+}
+
+.workspace.reader-logically .lg-quick-note-box textarea::placeholder {
+  color: var(--lg-ink-placeholder);
+}
+
+.workspace.reader-logically .lg-quick-note-box textarea:focus {
+  box-shadow: none;
+}
+
+.workspace.reader-logically .lg-quick-note-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.workspace.reader-logically .lg-quick-note-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Signature Logically Lavender Ask AI Pill */
+.workspace.reader-logically .lg-ask-ai-pill {
+  min-height: 26px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--lg-p-radius-full);
+  border: 1px solid var(--lg-ai-border);
+  background: var(--lg-ai-bg);
+  color: var(--lg-ai-fg);
+  font-size: 12px;
+  font-weight: 600;
+  gap: 4px;
+  box-shadow: none;
+  transition: background-color 0.14s ease, transform 0.12s ease;
+}
+
+.workspace.reader-logically .lg-ask-ai-pill:hover {
+  background: var(--lg-ai-bg-hover);
+  border-color: #c4b5fd;
+  color: var(--lg-ai-fg);
+}
+
+.workspace.reader-logically .lg-ask-ai-pill.active {
+  background: var(--lg-ai-fg);
+  border-color: var(--lg-ai-fg);
+  color: var(--lg-p-white);
+}
+
+.workspace.reader-logically .lg-quick-color-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.workspace.reader-logically .lg-quick-color-dot {
+  width: 11px;
+  min-width: 11px;
+  height: 11px;
+  min-height: 11px;
+  padding: 0;
+  border-radius: var(--lg-p-radius-full);
+  border: 1px solid rgba(9, 9, 11, 0.18);
+  box-shadow: none;
+}
+
+.workspace.reader-logically .lg-quick-color-dot.selected {
+  box-shadow: 0 0 0 1.5px var(--lg-surface), 0 0 0 3px var(--lg-ink-primary);
+}
+
+.workspace.reader-logically .lg-quick-save-btn {
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0;
+  border-radius: 7px;
+  border: none;
+  background: var(--lg-cta-bg);
+  color: var(--lg-p-white);
+  box-shadow: none;
+}
+
+.workspace.reader-logically .lg-quick-save-btn:hover:not(:disabled) {
+  background: var(--lg-cta-hover);
+}
+
+.workspace.reader-logically .lg-quick-save-btn:disabled {
+  background: var(--lg-subtle-bg);
+  color: var(--lg-ink-placeholder);
+  opacity: 1;
+}
+
+/* ---------- Metadata Tab Form (Logically Info Style) ---------- */
+.workspace.reader-logically .metadata-panel label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--lg-ink-muted);
+  gap: 5px;
+}
+
+.workspace.reader-logically .metadata-panel input,
+.workspace.reader-logically .metadata-panel select,
+.workspace.reader-logically .metadata-panel textarea {
+  border: 1px solid var(--lg-border);
+  border-radius: var(--lg-p-radius-md);
+  background: var(--lg-p-gray-50);
+  color: var(--lg-ink-primary);
+  font-size: 13px;
+  font-weight: 400;
+  box-shadow: none;
+}
+
+.workspace.reader-logically .metadata-panel input:focus,
+.workspace.reader-logically .metadata-panel select:focus,
+.workspace.reader-logically .metadata-panel textarea:focus {
+  background: var(--lg-surface);
+  border-color: var(--lg-border-strong);
+  box-shadow: var(--focus);
+}
+
+.workspace.reader-logically .metadata-actions {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 2px;
+}
+
+.workspace.reader-logically .metadata-actions button {
+  min-height: 32px;
+  border-radius: var(--lg-p-radius-md);
+  border: 1px solid var(--lg-border);
+  background: var(--lg-surface);
+  color: var(--lg-ink-primary);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: var(--lg-shadow-xs);
+}
+
+.workspace.reader-logically .metadata-actions button:hover:not(:disabled) {
+  background: var(--lg-subtle-bg);
+  border-color: var(--lg-border-strong);
+}
+
+.workspace.reader-logically .metadata-actions button.metadata-save-btn {
+  grid-column: 1 / -1;
+  background: var(--lg-cta-bg);
+  border-color: transparent;
+  color: var(--lg-p-white);
+  font-weight: 600;
+}
+
+.workspace.reader-logically .metadata-actions button.metadata-save-btn:hover:not(:disabled) {
+  background: var(--lg-cta-hover);
+}
+
+/* ---------- Left-Docked AI Assistant Sidebar (Replaces Left Sidebar When Open) ---------- */
+.app-layout--reading .agent-drawer.docked.dock-left {
+  background: var(--lg-sidebar-bg);
+  border-left: none;
+  border-right: 1px solid var(--lg-border);
+  min-width: 300px;
+  max-width: 540px;
+  box-shadow: none;
+  animation: lgLeftSlideIn 0.18s ease-out;
+}
+
+@keyframes lgLeftSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(-12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.app-layout--reading .agent-drawer.docked.dock-left .agent-drawer-resize-handle {
+  left: auto;
+  right: -3px;
+}
+
+.app-layout--reading .agent-drawer.docked.dock-left .agent-drawer-header {
+  background: var(--lg-sidebar-bg);
+  border-bottom: 1px solid var(--lg-border);
+  min-height: 46px;
+  padding: 6px 12px;
+}
+
+.app-layout--reading .agent-drawer.docked.dock-left .agent-drawer-title-group > svg {
+  color: var(--lg-ai-fg);
+}
+
+.app-layout--reading .agent-drawer.docked.dock-left .agent-drawer-body {
+  background: var(--lg-sidebar-bg);
+  padding: 14px 14px 10px;
+}
+
+.app-layout--reading .agent-drawer.docked.dock-left .agent-composer {
+  background: var(--lg-sidebar-bg);
+  border-top: 1px solid var(--line-subtle);
+  padding: 10px 12px 12px;
+}
+
+.app-layout--reading .agent-drawer.docked.dock-left .agent-composer-card {
+  border-color: var(--lg-border);
+  border-radius: var(--lg-p-radius-xl);
+  box-shadow: var(--lg-shadow-xs);
+}
+
+.app-layout--reading .agent-drawer.docked.dock-left .agent-send-btn.primary-action {
+  background: var(--lg-cta-bg);
+}
+
+.app-layout--reading .agent-drawer.docked.dock-left .agent-send-btn.primary-action:hover:not(:disabled) {
+  background: var(--lg-cta-hover);
+}
+
+/* ---------- Focus & Reduced Motion Compliance ---------- */
+.app-layout--reading input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  min-width: 15px;
+  min-height: 15px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
+  accent-color: var(--lg-tool-active-fg);
+}
+
+.app-layout--reading button:focus-visible,
+.app-layout--reading select:focus-visible,
+.app-layout--reading input:focus-visible,
+.app-layout--reading textarea:focus-visible {
+  outline: none;
+}
+
+.app-layout--reading input:focus,
+.app-layout--reading select:focus,
+.app-layout--reading textarea:focus {
+  border-color: var(--lg-border-strong);
+  box-shadow: 0 0 0 2px rgba(24, 24, 27, 0.05);
+}
+
+:root[data-focus-source="keyboard"] .app-layout--reading button:focus-visible,
+:root[data-focus-source="keyboard"] .app-layout--reading select:focus-visible,
+:root[data-focus-source="keyboard"] .app-layout--reading input:focus-visible,
+:root[data-focus-source="keyboard"] .app-layout--reading textarea:focus-visible {
+  outline: 2px solid var(--lg-tool-active-fg);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace.reader-logically,
+  .app-layout--reading .agent-drawer.docked.dock-left,
+  .workspace.reader-logically .lg-toolbar-search {
+    transition: none;
+    animation: none;
+  }
+}
+
+/* ---------- Responsive Toolbar Container Queries (Keeps Popovers Unclipped) ---------- */
+@container pdfcol (max-width: 980px) {
+  .workspace.reader-logically .pdf-toolbar {
+    padding: 7px 10px;
+    gap: 6px;
+  }
+
+  .workspace.reader-logically .pdf-toolbar .lg-toolbar-pill {
+    padding: 0 8px;
+  }
+
+  .workspace.reader-logically .lg-toolbar-search {
+    width: 136px;
+  }
+
+  .workspace.reader-logically .lg-toolbar-search.has-query,
+  .workspace.reader-logically .lg-toolbar-search:focus-within {
+    width: 192px;
+  }
+}
+
+@container pdfcol (max-width: 780px) {
+  .workspace.reader-logically .pdf-toolbar .lg-ai-toggle span {
+    display: none;
+  }
+
+  .workspace.reader-logically .pdf-toolbar .lg-ai-toggle {
+    width: 30px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .workspace.reader-logically .pdf-toolbar .toolbar-pills-select {
+    max-width: 76px;
+  }
+
+  .workspace.reader-logically .lg-toolbar-search {
+    width: 112px;
+  }
+
+  .workspace.reader-logically .lg-toolbar-search.has-query,
+  .workspace.reader-logically .lg-toolbar-search:focus-within {
+    width: 170px;
+  }
+}
+
+@container pdfcol (max-width: 640px) {
+  .workspace.reader-logically .pdf-toolbar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .workspace.reader-logically .pdf-toolbar-center {
+    margin: 0;
+  }
+}

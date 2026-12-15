@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 import secrets
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlencode
@@ -107,8 +109,36 @@ def disconnect() -> dict[str, bool]:
     return {"connected": False}
 
 
+def resolve_system_http_proxy() -> str | None:
+    """Return OS-level HTTP(S) proxy URL when env proxy variables are unset."""
+    if any(os.environ.get(name) for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")):
+        return None
+    try:
+        proxies = urllib.request.getproxies()
+    except Exception:
+        return None
+    for scheme in ("https", "http"):
+        candidate = proxies.get(scheme)
+        if candidate and candidate.startswith(("http://", "https://")):
+            return candidate
+    return None
+
+
+def build_mendeley_async_client(timeout: httpx.Timeout | float, *, follow_redirects: bool = False) -> httpx.AsyncClient:
+    """Create an AsyncClient configured for Mendeley/CDN requests with proxy support."""
+    kwargs: dict[str, Any] = {
+        "timeout": timeout,
+        "follow_redirects": follow_redirects,
+        "trust_env": True,
+    }
+    system_proxy = resolve_system_http_proxy()
+    if system_proxy:
+        kwargs["proxy"] = system_proxy
+    return httpx.AsyncClient(**kwargs)
+
+
 async def _exchange_code(client_id: str, client_secret: str, code: str, redirect_uri: str) -> dict[str, Any]:
-    async with httpx.AsyncClient(timeout=20, trust_env=False) as client:
+    async with build_mendeley_async_client(20) as client:
         response = await client.post(
             TOKEN_URL,
             data={

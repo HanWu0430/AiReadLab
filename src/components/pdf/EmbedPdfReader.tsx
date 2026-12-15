@@ -963,6 +963,7 @@ export type EmbedPdfStageProps = {
   fileUrl: string | null;
   fileName?: string;
   isRemote: boolean;
+  remoteDownloading?: boolean;
   readerTheme: PdfReaderTheme;
   annotations: AnnotationItem[];
   working: boolean;
@@ -996,6 +997,8 @@ export function EmbedPdfStage(props: EmbedPdfStageProps) {
     fileUrl,
     fileName,
     isRemote,
+    remoteDownloading = false,
+    readerTheme,
     working,
     onRetry,
     onParse,
@@ -1005,12 +1008,12 @@ export function EmbedPdfStage(props: EmbedPdfStageProps) {
 
   if (isRemote) {
     return (
-      <div className="pdf-stage epdf-stage-host" data-tour-id="reader-pdf">
+      <div className={`pdf-stage epdf-stage-host epdf-theme-${readerTheme}`} data-tour-id="reader-pdf">
         <PdfStatusPlaceholder
           status="remote"
           fileName={fileName}
           onDownloadRemote={onDownloadRemote}
-          downloadDisabled={working}
+          downloadDisabled={remoteDownloading || working}
           onAttachPdf={onAttachPdf}
           attachDisabled={working}
         />
@@ -1020,7 +1023,7 @@ export function EmbedPdfStage(props: EmbedPdfStageProps) {
 
   if (!fileUrl) {
     return (
-      <div className="pdf-stage epdf-stage-host" data-tour-id="reader-pdf">
+      <div className={`pdf-stage epdf-stage-host epdf-theme-${readerTheme}`} data-tour-id="reader-pdf">
         <PdfStatusPlaceholder
           status="empty"
           onParse={onParse}
@@ -1333,9 +1336,9 @@ function EmbedPdfStageInner({
   const stageThemeStyle = useMemo(
     () =>
       epdfTheme({
-        accent: "#1f6f5b",
+        accent: "#2563eb",
         selection: {
-          color: readerTheme === "dark" ? "rgba(96, 165, 250, 0.34)" : "rgba(59, 130, 246, 0.28)"
+          color: readerTheme === "dark" ? "rgba(96, 165, 250, 0.34)" : "rgba(37, 99, 235, 0.22)"
         },
         search: {
           highlight: {
@@ -1346,7 +1349,10 @@ function EmbedPdfStageInner({
         },
         page: {
           background: readerTheme === "dark" ? "#1e2228" : readerTheme === "warm" ? "#faf5ea" : "#ffffff",
-          shadow: "0 16px 40px rgba(22, 31, 45, 0.18)"
+          shadow:
+            readerTheme === "dark"
+              ? "0 8px 28px rgba(0, 0, 0, 0.45)"
+              : "0 1px 4px rgba(9, 9, 11, 0.06), 0 8px 24px rgba(9, 9, 11, 0.04)"
         }
       }),
     [readerTheme]

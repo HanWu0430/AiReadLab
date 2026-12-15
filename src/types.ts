@@ -425,6 +425,14 @@ export type DiscoverySearchResult = {
   errors?: Array<{ source: string; message: string }>;
 };
 
+export type DiscoveryProfileCounts = {
+  total: number;
+  new: number;
+  saved: number;
+  ignored: number;
+  imported: number;
+};
+
 export type DiscoveryProfile = {
   id: number;
   name: string;
@@ -439,10 +447,11 @@ export type DiscoveryProfile = {
   lastRefreshedAt?: string | null;
   createdAt: string;
   updatedAt: string;
+  counts?: DiscoveryProfileCounts;
 };
 
 export type DiscoveryProfilePayload = {
-  name: string;
+  name?: string;
   query: string;
   source: string;
   arxivCategory?: string | null;
@@ -451,6 +460,8 @@ export type DiscoveryProfilePayload = {
   onlyOpenAccess: boolean;
   onlyWithPdf: boolean;
   sort: string;
+  clearUnkept?: boolean;
+  seedCandidates?: DiscoveryCandidate[];
 };
 
 export type DiscoveryCandidateStatus = "new" | "saved" | "ignored" | "imported" | string;
@@ -483,6 +494,7 @@ export type DiscoveryCandidatePoolItem = DiscoveryCandidate & {
 
 export type DiscoveryRefreshResult = {
   profileId: number;
+  profile?: DiscoveryProfile;
   total: number;
   newCount: number;
   seenCount: number;
@@ -490,6 +502,24 @@ export type DiscoveryRefreshResult = {
   candidates: DiscoveryCandidatePoolItem[];
   errors?: Array<{ source: string; message: string }>;
   refreshedAt: string;
+};
+
+export type DiscoveryRefreshAllResult = {
+  refreshedProfiles: number;
+  failedProfiles: number;
+  newCount: number;
+  seenCount: number;
+  updatedCount: number;
+  profiles: DiscoveryProfile[];
+  errors?: Array<{ profileId?: number; profileName?: string; source?: string; message: string }>;
+  refreshedAt: string;
+};
+
+export type DiscoveryClearCandidatesResult = {
+  profileId: number;
+  mode: "unkept" | "ignored" | "all" | string;
+  deleted: number;
+  profile: DiscoveryProfile;
 };
 
 export type DiscoveryCandidateUpdatePayload = {
@@ -974,6 +1004,112 @@ export type AgentEphemeralContext = {
   activeReportKind?: string | null;
   activeReportDraftPreview?: string | null;
   activeTab?: string | null;
+  activePapertableId?: string | null;
+};
+
+export type PaperTableColumn = {
+  key: string;
+  label: string;
+  kind: "builtin" | "custom" | string;
+  description?: string;
+  width?: number;
+};
+
+export type PaperTableColumnPreset = {
+  key: string;
+  label: string;
+  description: string;
+};
+
+export type PaperTableCellUpdate = {
+  rowId: string;
+  cells: Record<string, PaperTableCustomCell>;
+};
+
+export type PaperTableRelevance = {
+  score: number;
+  tag: "Highly Relevant" | "Moderately Relevant" | "Tangential" | string;
+  reasoning: string;
+};
+
+export type PaperTableCustomCell = {
+  value: string;
+  status: "pending" | "ready" | "error" | string;
+};
+
+export type PaperTableRow = {
+  rowId: string;
+  title: string;
+  authors: Author[];
+  year?: number | null;
+  source: string;
+  docType: "Preprint" | "Conference" | "Journal" | "Article" | string;
+  isOpenAccess: boolean;
+  venue?: string | null;
+  comment?: string | null;
+  doi?: string | null;
+  arxivId?: string | null;
+  url?: string | null;
+  pdfUrl?: string | null;
+  citationCount?: number | null;
+  abstract?: string | null;
+  submittedAt?: string | null;
+  categories?: string[];
+  localPaperId?: number | null;
+  localPaperTitle?: string | null;
+  relevance: PaperTableRelevance;
+  customCells?: Record<string, PaperTableCustomCell>;
+};
+
+export type PaperTableFunnel = {
+  rawTotal: number;
+  rawBySource: Record<string, number>;
+  dedupedTotal: number;
+  finalCount: number;
+  relevanceCounts: Record<string, number>;
+  withPdfCount: number;
+};
+
+export type PaperTableQueryMeta = {
+  userIntent?: string;
+  expandedQueries?: string[];
+  source?: string;
+  arxivCategory?: string | null;
+  yearFrom?: number | null;
+  yearTo?: number | null;
+  targetCount?: number;
+  funnel?: PaperTableFunnel;
+  errors?: Array<{ source: string; message: string }>;
+  caveats?: string[];
+};
+
+export type PaperTableSummary = {
+  id: string;
+  sessionId: string;
+  messageId?: number | null;
+  turnId?: string | null;
+  name: string;
+  title: string;
+  rowCount: number;
+  queryMeta?: PaperTableQueryMeta;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type PaperTable = PaperTableSummary & {
+  columns: PaperTableColumn[];
+  rows: PaperTableRow[];
+  suggestions: string[];
+};
+
+export type PaperTableImportRowResult = {
+  importResult: LinkImportResult;
+  papertable: PaperTable;
+};
+
+export type PaperTableBatchImportResult = {
+  batchResult: DiscoveryBatchImportResult;
+  papertable: PaperTable;
 };
 
 export type AgentMessage = {
@@ -986,6 +1122,8 @@ export type AgentMessage = {
   activeSkillName?: string | null;
   context?: AgentEphemeralContext;
   citations: AgentCitation[];
+  suggestions?: string[];
+  papertables?: PaperTableSummary[];
   provider?: string | null;
   model?: string | null;
   status: "streaming" | "completed" | "cancelled" | "error" | string;
@@ -1077,9 +1215,19 @@ export type AgentSseEvent =
   | { event: "citation"; data: AgentCitation }
   | { event: "action_proposal"; data: AgentActionProposal }
   | { event: "action_executed"; data: AgentActionProposal }
+  | { event: "papertable_created"; data: PaperTable }
+  | { event: "papertable_updated"; data: PaperTable }
+  | { event: "papertable_cell_delta"; data: { tableId: string; updates: PaperTableCellUpdate[] } }
+  | { event: "suggestions"; data: { items: string[] } }
   | { event: "delta"; data: { text: string } }
-  | { event: "turn_done"; data: { sessionId: string; turnId: string; assistantMessageId: number; status: string; provider?: string; model?: string; steps?: number; usedFallback?: boolean; citationCount?: number } }
+  | { event: "turn_done"; data: { sessionId: string; turnId: string; assistantMessageId: number; status: string; provider?: string; model?: string; steps?: number; usedFallback?: boolean; citationCount?: number; papertableCount?: number } }
   | { event: "error"; data: { message: string; recoverable?: boolean } };
+
+export type PapertableColumnStreamEvent =
+  | { event: "papertable_updated"; data: PaperTable }
+  | { event: "papertable_cell_delta"; data: { tableId: string; updates: PaperTableCellUpdate[] } }
+  | { event: "done"; data: { tableId: string } }
+  | { event: "error"; data: { message: string } };
 
 // ===== Multi-Provider Pool & Model Routing =====
 

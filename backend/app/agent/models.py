@@ -71,6 +71,7 @@ class EphemeralContextPayload(BaseModel):
     activeReportKind: str | None = None
     activeReportDraftPreview: str | None = None
     activeTab: str | None = None
+    activePapertableId: str | None = None
 
 
 class AgentTurnPayload(BaseModel):
@@ -147,3 +148,51 @@ class SkillTogglePayload(BaseModel):
 class SkillTrustPayload(BaseModel):
     acceptedDisclaimer: bool = False
     disclaimerVersion: str = DISCLAIMER_VERSION
+
+
+class PapertableUpdatePayload(BaseModel):
+    name: str | None = None
+    title: str | None = None
+
+
+class PapertableImportRowPayload(BaseModel):
+    downloadPdf: bool = False
+    buildKnowledge: bool = True
+
+
+class PapertableBatchImportPayload(BaseModel):
+    rowIds: list[str] = Field(default_factory=list)
+    downloadPdf: bool = False
+    buildKnowledge: bool = True
+
+
+class PapertableColumnSpecPayload(BaseModel):
+    key: str | None = None
+    label: str
+    description: str | None = None
+
+
+class PapertableAddColumnsPayload(BaseModel):
+    columns: list[PapertableColumnSpecPayload] = Field(default_factory=list)
+    overwrite: bool = False
+
+
+class PapertableFilterPayload(BaseModel):
+    minScore: int | None = None
+    maxScore: int | None = None
+    relevanceTags: list[str] | None = None
+    sources: list[str] | None = None
+    docTypes: list[str] | None = None
+    yearFrom: int | None = None
+    yearTo: int | None = None
+    requirePdf: bool | None = None
+    requireOpenAccess: bool | None = None
+    requireInLibrary: bool | None = None
+    includeKeywords: list[str] | None = None
+    excludeKeywords: list[str] | None = None
+    keepRowIds: list[str] | None = None
+    removeRowIds: list[str] | None = None
+    sortBy: Literal["score-desc", "year-desc", "citations-desc"] | None = None
+    limit: int | None = None
+    saveAsNewTable: bool = False
+    newTableName: str | None = None

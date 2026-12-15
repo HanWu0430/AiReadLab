@@ -46,7 +46,11 @@ export function PdfStatusPlaceholder({
     },
     remote: {
       title: "PDF 在 Mendeley 云端",
-      detail: fileName ? `${fileName} 尚未下载到本机。Mendeley 云端下载可能较慢，下载后会自动解析并打开。` : "这个文件尚未下载到本机。Mendeley 云端下载可能较慢，下载后会自动解析并打开。"
+      detail: downloadDisabled
+        ? `${fileName ? `${fileName} 正在后台下载` : "正在从 Mendeley 云端后台下载"}，期间可自由切换到其他论文页，下载完成后会自动保存。`
+        : fileName
+          ? `${fileName} 尚未下载到本机。下载后会自动保存，期间切换其他论文不会中断。`
+          : "这个文件尚未下载到本机。下载后会自动保存，期间切换其他论文不会中断。"
     }
   }[status];
 

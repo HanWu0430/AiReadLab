@@ -385,7 +385,7 @@ class DiscoverySearchPayload(BaseModel):
 
 
 class DiscoveryProfilePayload(BaseModel):
-    name: str
+    name: str = ""
     query: str = ""
     source: str = "arxiv"
     arxivCategory: str | None = None
@@ -394,6 +394,12 @@ class DiscoveryProfilePayload(BaseModel):
     onlyOpenAccess: bool = False
     onlyWithPdf: bool = False
     sort: str = "submitted-desc"
+    clearUnkept: bool = False
+    seedCandidates: list[dict[str, Any]] | None = None
+
+
+class DiscoveryClearCandidatesPayload(BaseModel):
+    mode: str = "unkept"
 
 
 class DiscoveryCandidateUpdatePayload(BaseModel):
@@ -1281,7 +1287,8 @@ def list_discovery_profiles() -> list[dict[str, Any]]:
             ORDER BY updated_at DESC, id DESC
             """
         ).fetchall()
-        return [_discovery_profile_to_api(row) for row in rows]
+        counts_map = _discovery_profile_counts_map(conn)
+        return [_discovery_profile_to_api(row, counts_map.get(int(row["id"]))) for row in rows]
 
 
 @app.post("/discovery/profiles")
@@ -1289,13 +1296,15 @@ def create_discovery_profile(payload: DiscoveryProfilePayload) -> dict[str, Any]
     init_db()
     data = _normalize_discovery_profile_payload(payload)
     now = now_iso()
+    seed_candidates = [item for item in (payload.seedCandidates or []) if isinstance(item, dict)]
+    last_refreshed_at = now if seed_candidates else None
     with connect() as conn:
         cursor = conn.execute(
             """
             INSERT INTO discovery_profiles(
                 name, query, source, arxiv_category, year_from, year_to,
-                only_open_access, only_with_pdf, sort, created_at, updated_at
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                only_open_access, only_with_pdf, sort, last_refreshed_at, created_at, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 data["name"],
@@ -1307,12 +1316,17 @@ def create_discovery_profile(payload: DiscoveryProfilePayload) -> dict[str, Any]
                 int(data["onlyOpenAccess"]),
                 int(data["onlyWithPdf"]),
                 data["sort"],
+                last_refreshed_at,
                 now,
                 now,
             ),
         )
-        row = conn.execute("SELECT * FROM discovery_profiles WHERE id = ?", (int(cursor.lastrowid),)).fetchone()
-    return _discovery_profile_to_api(row)
+        profile_id = int(cursor.lastrowid)
+        for candidate in seed_candidates:
+            _upsert_discovery_candidate(conn, profile_id, candidate, now)
+        row = conn.execute("SELECT * FROM discovery_profiles WHERE id = ?", (profile_id,)).fetchone()
+        counts_map = _discovery_profile_counts_map(conn, [profile_id])
+    return _discovery_profile_to_api(row, counts_map.get(profile_id))
 
 
 @app.patch("/discovery/profiles/{profile_id}")
@@ -1324,6 +1338,11 @@ def update_discovery_profile(profile_id: int, payload: DiscoveryProfilePayload) 
         row = conn.execute("SELECT id FROM discovery_profiles WHERE id = ?", (profile_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Discovery profile not found")
+        if payload.clearUnkept:
+            conn.execute(
+                "DELETE FROM discovery_candidates WHERE profile_id = ? AND status IN ('new', 'ignored')",
+                (profile_id,),
+            )
         conn.execute(
             """
             UPDATE discovery_profiles
@@ -1346,7 +1365,8 @@ def update_discovery_profile(profile_id: int, payload: DiscoveryProfilePayload) 
             ),
         )
         updated = conn.execute("SELECT * FROM discovery_profiles WHERE id = ?", (profile_id,)).fetchone()
-    return _discovery_profile_to_api(updated)
+        counts_map = _discovery_profile_counts_map(conn, [profile_id])
+    return _discovery_profile_to_api(updated, counts_map.get(profile_id))
 
 
 @app.delete("/discovery/profiles/{profile_id}")
@@ -1360,6 +1380,141 @@ def delete_discovery_profile(profile_id: int) -> dict[str, Any]:
     return {"deleted": True, "id": profile_id}
 
 
+@app.post("/discovery/profiles/refresh-all")
+async def refresh_all_discovery_profiles() -> dict[str, Any]:
+    init_db()
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM discovery_profiles ORDER BY updated_at DESC, id DESC"
+        ).fetchall()
+        profiles_data = [_discovery_profile_to_api(row) for row in rows]
+
+    if not profiles_data:
+        return {
+            "refreshedProfiles": 0,
+            "failedProfiles": 0,
+            "newCount": 0,
+            "seenCount": 0,
+            "updatedCount": 0,
+            "profiles": [],
+            "errors": [],
+            "refreshedAt": now_iso(),
+        }
+
+    semaphore = asyncio.Semaphore(3)
+
+    async def _fetch_one(p_data: dict[str, Any]) -> tuple[dict[str, Any], str, dict[str, Any] | None, str | None]:
+        effective_query = (p_data["query"] or "").strip()
+        if not effective_query and not p_data["arxivCategory"]:
+            effective_query = (p_data["name"] or "").strip()
+        async with semaphore:
+            try:
+                res = await search_discovery(
+                    effective_query,
+                    source=p_data["source"],
+                    limit=25,
+                    year_from=p_data["yearFrom"],
+                    year_to=p_data["yearTo"],
+                    arxiv_category=p_data["arxivCategory"],
+                    sort=p_data["sort"],
+                )
+                return p_data, effective_query, res, None
+            except Exception as exc:
+                return p_data, effective_query, None, str(exc)
+
+    fetched = await asyncio.gather(*(_fetch_one(item) for item in profiles_data))
+    refreshed_at = now_iso()
+    total_new = 0
+    total_seen = 0
+    total_updated = 0
+    refreshed_profiles = 0
+    failed_profiles = 0
+    all_errors: list[dict[str, Any]] = []
+
+    with connect() as conn:
+        for p_data, effective_query, res, err in fetched:
+            pid = int(p_data["id"])
+            if err is not None or res is None:
+                failed_profiles += 1
+                all_errors.append({"profileId": pid, "profileName": p_data["name"], "message": err or "检索失败"})
+                continue
+            refreshed_profiles += 1
+            for candidate in res.get("results") or []:
+                outcome = _upsert_discovery_candidate(conn, pid, candidate, refreshed_at)
+                if outcome == "new":
+                    total_new += 1
+                elif outcome == "updated":
+                    total_updated += 1
+                else:
+                    total_seen += 1
+            conn.execute(
+                "UPDATE discovery_profiles SET query = ?, last_refreshed_at = ?, updated_at = ? WHERE id = ?",
+                (effective_query, refreshed_at, refreshed_at, pid),
+            )
+            for src_err in res.get("errors") or []:
+                all_errors.append({
+                    "profileId": pid,
+                    "profileName": p_data["name"],
+                    "source": src_err.get("source"),
+                    "message": src_err.get("message"),
+                })
+        updated_rows = conn.execute(
+            "SELECT * FROM discovery_profiles ORDER BY updated_at DESC, id DESC"
+        ).fetchall()
+        counts_map = _discovery_profile_counts_map(conn)
+        updated_profiles = [_discovery_profile_to_api(row, counts_map.get(int(row["id"]))) for row in updated_rows]
+
+    return {
+        "refreshedProfiles": refreshed_profiles,
+        "failedProfiles": failed_profiles,
+        "newCount": total_new,
+        "seenCount": total_seen,
+        "updatedCount": total_updated,
+        "profiles": updated_profiles,
+        "errors": all_errors,
+        "refreshedAt": refreshed_at,
+    }
+
+
+@app.post("/discovery/profiles/{profile_id}/clear-candidates")
+def clear_discovery_profile_candidates(
+    profile_id: int,
+    payload: DiscoveryClearCandidatesPayload | None = None,
+) -> dict[str, Any]:
+    init_db()
+    mode = (payload.mode if payload else "unkept") or "unkept"
+    if mode not in {"unkept", "ignored", "all"}:
+        raise HTTPException(status_code=400, detail="不支持的候选清理模式。")
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM discovery_profiles WHERE id = ?", (profile_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Discovery profile not found")
+        if mode == "ignored":
+            cursor = conn.execute(
+                "DELETE FROM discovery_candidates WHERE profile_id = ? AND status = 'ignored'",
+                (profile_id,),
+            )
+        elif mode == "unkept":
+            cursor = conn.execute(
+                "DELETE FROM discovery_candidates WHERE profile_id = ? AND status IN ('new', 'ignored')",
+                (profile_id,),
+            )
+        else:
+            cursor = conn.execute(
+                "DELETE FROM discovery_candidates WHERE profile_id = ?",
+                (profile_id,),
+            )
+        deleted = int(cursor.rowcount or 0)
+        counts_map = _discovery_profile_counts_map(conn, [profile_id])
+        profile_api = _discovery_profile_to_api(row, counts_map.get(profile_id))
+    return {
+        "profileId": profile_id,
+        "mode": mode,
+        "deleted": deleted,
+        "profile": profile_api,
+    }
+
+
 @app.post("/discovery/profiles/{profile_id}/refresh")
 async def refresh_discovery_profile(profile_id: int) -> dict[str, Any]:
     init_db()
@@ -1368,9 +1523,12 @@ async def refresh_discovery_profile(profile_id: int) -> dict[str, Any]:
         if not profile:
             raise HTTPException(status_code=404, detail="Discovery profile not found")
         profile_data = _discovery_profile_to_api(profile)
+    effective_query = (profile_data["query"] or "").strip()
+    if not effective_query and not profile_data["arxivCategory"]:
+        effective_query = (profile_data["name"] or "").strip()
     try:
         result = await search_discovery(
-            profile_data["query"],
+            effective_query,
             source=profile_data["source"],
             limit=25,
             year_from=profile_data["yearFrom"],
@@ -1398,9 +1556,12 @@ async def refresh_discovery_profile(profile_id: int) -> dict[str, Any]:
             else:
                 seen_count += 1
         conn.execute(
-            "UPDATE discovery_profiles SET last_refreshed_at = ?, updated_at = ? WHERE id = ?",
-            (refreshed_at, refreshed_at, profile_id),
+            "UPDATE discovery_profiles SET query = ?, last_refreshed_at = ?, updated_at = ? WHERE id = ?",
+            (effective_query, refreshed_at, refreshed_at, profile_id),
         )
+        updated_row = conn.execute("SELECT * FROM discovery_profiles WHERE id = ?", (profile_id,)).fetchone()
+        counts_map = _discovery_profile_counts_map(conn, [profile_id])
+        updated_profile = _discovery_profile_to_api(updated_row, counts_map.get(profile_id))
         stored = _list_discovery_candidates(
             conn,
             profile_id=profile_id,
@@ -1414,6 +1575,7 @@ async def refresh_discovery_profile(profile_id: int) -> dict[str, Any]:
         )
     return {
         "profileId": profile_id,
+        "profile": updated_profile,
         "total": len(stored),
         "newCount": new_count,
         "seenCount": seen_count,
@@ -2309,7 +2471,7 @@ async def download_mendeley_pdf_for_paper(paper_id: int, file_id: int, backgroun
     }
     try:
         path = await download_mendeley_remote_file(file_item)
-        pdf_hash = file_hash(path)
+        pdf_hash = await asyncio.to_thread(file_hash, path)
     except MendeleyAPIError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except httpx.HTTPStatusError as exc:
@@ -4230,18 +4392,68 @@ DISCOVERY_PROFILE_SORTS = {"submitted-desc", "relevance", "year-desc", "citation
 DISCOVERY_CANDIDATE_STATUSES = {"new", "saved", "ignored", "imported"}
 
 
+def _empty_discovery_profile_counts() -> dict[str, int]:
+    return {"total": 0, "new": 0, "saved": 0, "ignored": 0, "imported": 0}
+
+
+def _discovery_profile_counts_map(
+    conn: Any,
+    profile_ids: list[int] | None = None,
+) -> dict[int, dict[str, int]]:
+    result: dict[int, dict[str, int]] = {}
+    if profile_ids is not None:
+        if not profile_ids:
+            return result
+        placeholders = ", ".join("?" for _ in profile_ids)
+        rows = conn.execute(
+            f"""
+            SELECT profile_id, status, COUNT(*) AS cnt
+            FROM discovery_candidates
+            WHERE profile_id IN ({placeholders})
+            GROUP BY profile_id, status
+            """,
+            tuple(profile_ids),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT profile_id, status, COUNT(*) AS cnt
+            FROM discovery_candidates
+            GROUP BY profile_id, status
+            """
+        ).fetchall()
+    for row in rows:
+        pid = int(row["profile_id"])
+        bucket = result.setdefault(pid, _empty_discovery_profile_counts())
+        status = str(row["status"] or "new")
+        count = int(row["cnt"] or 0)
+        if status in bucket and status != "total":
+            bucket[status] += count
+        bucket["total"] += count
+    return result
+
+
 def _normalize_discovery_profile_payload(payload: DiscoveryProfilePayload) -> dict[str, Any]:
-    name = _clean_optional_string(payload.name)
-    if not name:
-        raise HTTPException(status_code=400, detail="研究方向名称不能为空。")
     source = payload.source if payload.source in DISCOVERY_PROFILE_SOURCES else "arxiv"
     sort = payload.sort if payload.sort in DISCOVERY_PROFILE_SORTS else "submitted-desc"
     arxiv_category = _clean_optional_string(payload.arxivCategory)
     if source not in {"auto", "arxiv"}:
         arxiv_category = None
+    query = _clean_optional_string(payload.query) or ""
+    name = _clean_optional_string(payload.name) or ""
+    if not name:
+        name = query or (f"arXiv {arxiv_category}" if arxiv_category else "")
+    if not name:
+        raise HTTPException(status_code=400, detail="研究方向名称不能为空。")
+    if not query and not arxiv_category:
+        query = name
+    if len(query) < 2 and not arxiv_category:
+        raise HTTPException(status_code=400, detail="请输入至少 2 个字符的检索关键词，或在 arXiv 来源下选择分类。")
+    if payload.yearFrom is not None and payload.yearTo is not None and payload.yearFrom > payload.yearTo:
+        raise HTTPException(status_code=400, detail="起始年份不能大于结束年份。")
     return {
         "name": name,
-        "query": _clean_optional_string(payload.query) or "",
+        "query": query,
         "source": source,
         "arxivCategory": arxiv_category,
         "yearFrom": payload.yearFrom,
@@ -4252,7 +4464,7 @@ def _normalize_discovery_profile_payload(payload: DiscoveryProfilePayload) -> di
     }
 
 
-def _discovery_profile_to_api(row: Any) -> dict[str, Any]:
+def _discovery_profile_to_api(row: Any, counts: dict[str, int] | None = None) -> dict[str, Any]:
     return {
         "id": row["id"],
         "name": row["name"],
@@ -4267,6 +4479,7 @@ def _discovery_profile_to_api(row: Any) -> dict[str, Any]:
         "lastRefreshedAt": row["last_refreshed_at"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
+        "counts": counts or _empty_discovery_profile_counts(),
     }
 
 

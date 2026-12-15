@@ -23,6 +23,10 @@ class ToolContext:
     skill_python_path: str = ""
     # Runtime callback to activate a skill mid-turn
     on_activate_skill: Callable[[SkillDefinition], None] | None = None
+    # Optional live progress callback for long-running multi-step tools
+    on_progress: Callable[[str, str], Awaitable[None]] | None = None
+    # Optional direct SSE emitter for incremental table updates mid-tool
+    on_sse_event: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None
     # Guard so on-demand local PDF parsing runs at most once per paper per turn
     auto_parsed_paper_ids: set[int] = field(default_factory=set)
 
@@ -37,6 +41,9 @@ class ToolResult:
     proposal: dict[str, Any] | None = None
     executed_action: dict[str, Any] | None = None
     activated_skill: dict[str, Any] | None = None
+    papertables: list[dict[str, Any]] = field(default_factory=list)
+    updated_papertables: list[dict[str, Any]] = field(default_factory=list)
+    suggestions: list[str] = field(default_factory=list)
 
 
 ToolHandler = Callable[[ToolContext, dict[str, Any]], Awaitable[ToolResult]]

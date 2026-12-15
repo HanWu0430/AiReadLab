@@ -7,12 +7,14 @@ import {
   ChevronRight,
   Copy,
   Loader2,
+  Search,
   Sparkles,
+  Table2,
   Wrench,
   XCircle
 } from "lucide-react";
 import { useState } from "react";
-import type { AgentCitation, AgentMessage } from "../../types";
+import type { AgentCitation, AgentMessage, PaperTableSummary } from "../../types";
 import { MarkdownContent } from "../MarkdownContent";
 import { AgentActionCard } from "./AgentActionCard";
 
@@ -23,6 +25,8 @@ type AgentMessageListProps = {
   onCitationClick: (citation: AgentCitation) => void;
   onConfirmAction: (proposalId: string) => void;
   onRejectAction: (proposalId: string) => void;
+  onOpenPapertable?: (table: PaperTableSummary) => void;
+  onSelectSuggestion?: (prompt: string) => void;
 };
 
 function ToolTimeline({ message }: { message: AgentMessage }) {
@@ -109,7 +113,9 @@ export function AgentMessageList({
   actionBusyId,
   onCitationClick,
   onConfirmAction,
-  onRejectAction
+  onRejectAction,
+  onOpenPapertable,
+  onSelectSuggestion
 }: AgentMessageListProps) {
   return (
     <div className="agent-message-list" role="log" aria-live="polite">
@@ -186,6 +192,46 @@ export function AgentMessageList({
                     onConfirm={onConfirmAction}
                     onReject={onRejectAction}
                   />
+                ))}
+              </div>
+            )}
+
+            {!isUser && (msg.papertables?.length ?? 0) > 0 && (
+              <div className="agent-papertable-cards">
+                {msg.papertables?.map((pt) => (
+                  <button
+                    key={pt.id}
+                    type="button"
+                    className="agent-papertable-card"
+                    onClick={() => onOpenPapertable?.(pt)}
+                    title={`打开文献表 ${pt.name}`}
+                  >
+                    <span className="agent-papertable-card-icon">
+                      <Table2 size={16} />
+                    </span>
+                    <span className="agent-papertable-card-body">
+                      <strong>{pt.name}</strong>
+                      <small>Papertable · {pt.rowCount} 篇文献</small>
+                    </span>
+                    <ChevronRight size={15} className="agent-papertable-card-arrow" />
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {!isUser && !isStreaming && (msg.suggestions?.length ?? 0) > 0 && onSelectSuggestion && (
+              <div className="agent-suggestions-list">
+                {msg.suggestions?.map((suggestion) => (
+                  <button
+                    key={suggestion}
+                    type="button"
+                    className="agent-suggestion-chip"
+                    onClick={() => onSelectSuggestion(suggestion)}
+                  >
+                    <Search size={12} />
+                    <span>{suggestion}</span>
+                    <ChevronRight size={13} />
+                  </button>
                 ))}
               </div>
             )}

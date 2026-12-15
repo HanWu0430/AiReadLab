@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import re
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from time import perf_counter
@@ -11,7 +13,7 @@ import httpx
 
 from .annotation_positions import normalize_mendeley_positions
 from .database import connect, ensure_tags, get_data_dir, get_setting, json_dump, now_iso, upsert_setting
-from .mendeley_oauth import TOKEN_URL
+from .mendeley_oauth import TOKEN_URL, build_mendeley_async_client, resolve_system_http_proxy
 from .pdf_tools import file_hash, get_pdf_page_size, inspect_pdf, sanitize_pdf_file
 from .secrets import load_settings_with_secrets, set_secret
 
@@ -25,6 +27,10 @@ ACCEPT_FOLDER = "application/vnd.mendeley-folder.1+json"
 ANNOTATION_PAGE_LIMIT = "100"
 FILE_DOWNLOAD_TIMEOUT_SECONDS = 300
 MAX_FILE_DOWNLOAD_BYTES = 250 * 1024 * 1024
+_INFLIGHT_DOWNLOAD_LOCK = threading.Lock()
+_INFLIGHT_FILE_DOWNLOADS: dict[str, asyncio.Future[Path]] = {}
+_build_mendeley_client = build_mendeley_async_client
+_resolve_system_http_proxy = resolve_system_http_proxy
 
 
 class MendeleyAPIError(RuntimeError):
@@ -38,7 +44,7 @@ async def sync_library(client: httpx.AsyncClient | None = None, download_files: 
     access_token = await _valid_access_token()
     owns_client = client is None
     if client is None:
-        client = httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False)
+        client = _build_mendeley_client(30, follow_redirects=False)
     try:
         documents = await _fetch_collection(client, access_token, "/documents", ACCEPT_DOCUMENT, {"view": "all", "limit": "500"})
         files = await _fetch_collection(client, access_token, "/files", ACCEPT_FILE, {"limit": "500"})
@@ -185,7 +191,7 @@ async def _refresh_access_token(refresh_token: str) -> str:
     client_secret = integrations.get("mendeleyClientSecret")
     if not client_id or not client_secret:
         raise MendeleyAPIError("缺少 Mendeley Client ID 或 Client Secret，无法刷新 token。", "oauth_credentials_missing", 400)
-    async with httpx.AsyncClient(timeout=20, trust_env=False) as client:
+    async with _build_mendeley_client(20) as client:
         response = await client.post(
             TOKEN_URL,
             data={"grant_type": "refresh_token", "refresh_token": refresh_token},
@@ -225,12 +231,39 @@ async def _refresh_access_token(refresh_token: str) -> str:
 
 
 async def download_remote_file(file_item: dict[str, Any]) -> Path:
-    access_token = await _valid_access_token()
-    async with httpx.AsyncClient(timeout=45, follow_redirects=False, trust_env=False) as client:
-        path = await _download_file(client, access_token, file_item)
-    if not path:
-        raise MendeleyAPIError("Mendeley 文件下载响应缺少文件内容。", "mendeley_file_download_failed", 502)
-    return path
+    file_key = str(file_item.get("id") or _download_destination(file_item))
+    loop = asyncio.get_running_loop()
+    created_future: asyncio.Future[Path] | None = None
+    existing_future: asyncio.Future[Path] | None = None
+    with _INFLIGHT_DOWNLOAD_LOCK:
+        candidate = _INFLIGHT_FILE_DOWNLOADS.get(file_key)
+        if candidate is not None and candidate.get_loop() is loop and not candidate.done():
+            existing_future = candidate
+        else:
+            created_future = loop.create_future()
+            _INFLIGHT_FILE_DOWNLOADS[file_key] = created_future
+    if existing_future is not None:
+        return await asyncio.shield(existing_future)
+
+    assert created_future is not None
+    try:
+        access_token = await _valid_access_token()
+        download_timeout = httpx.Timeout(connect=15.0, read=60.0, write=30.0, pool=15.0)
+        async with _build_mendeley_client(download_timeout, follow_redirects=False) as client:
+            path = await _download_file(client, access_token, file_item)
+        if not path:
+            raise MendeleyAPIError("Mendeley 文件下载响应缺少文件内容。", "mendeley_file_download_failed", 502)
+        if not created_future.done():
+            created_future.set_result(path)
+        return path
+    except BaseException as exc:
+        if not created_future.done():
+            created_future.set_exception(exc)
+        raise
+    finally:
+        with _INFLIGHT_DOWNLOAD_LOCK:
+            if _INFLIGHT_FILE_DOWNLOADS.get(file_key) is created_future:
+                _INFLIGHT_FILE_DOWNLOADS.pop(file_key, None)
 
 
 def _token_expiring(expires_at: str | None) -> bool:
@@ -344,14 +377,16 @@ async def _download_file(client: httpx.AsyncClient, access_token: str, file_item
     file_id = file_item.get("id")
     if not file_id:
         return None
-    response = await client.get(f"{API_BASE}/files/{file_id}", headers=_headers(access_token, ACCEPT_FILE), follow_redirects=False)
-    if response.status_code == 303:
+    request_url = f"{API_BASE}/files/{file_id}"
+    response = await client.get(request_url, headers=_headers(access_token, ACCEPT_FILE), follow_redirects=False)
+    if response.status_code in {301, 302, 303, 307, 308}:
         location = response.headers.get("Location")
         if not location:
             return None
-        return await _stream_downloaded_file(client, file_item, location)
+        resolved_location = urljoin(request_url, location)
+        return await _stream_downloaded_file(client, file_item, resolved_location)
     response.raise_for_status()
-    return _write_downloaded_file(file_item, response.content)
+    return await asyncio.to_thread(_write_downloaded_file, file_item, response.content)
 
 
 async def _stream_downloaded_file(client: httpx.AsyncClient, file_item: dict[str, Any], url: str) -> Path:
@@ -380,7 +415,7 @@ async def _stream_downloaded_file(client: httpx.AsyncClient, file_item: dict[str
                         raise MendeleyAPIError("Mendeley 文件过大，已取消下载。", "mendeley_file_too_large", 502)
                     handle.write(chunk)
         if _is_pdf_file_item(file_item):
-            sanitize_pdf_file(temp_dest)
+            await asyncio.to_thread(sanitize_pdf_file, temp_dest)
         temp_dest.replace(dest)
     except Exception:
         if temp_dest.exists():

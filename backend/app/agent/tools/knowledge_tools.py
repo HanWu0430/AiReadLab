@@ -6,6 +6,13 @@ from typing import Any
 from ...database import connect
 from ...discovery import DiscoveryError, search_discovery
 from ...rag import expand_chunk_neighbors, rrf_fuse_multi_query_results
+from ..papertables import (
+    filter_papertable_rows,
+    get_papertable,
+    list_session_papertables,
+    run_search_and_rank_pipeline,
+    stream_extract_papertable_columns,
+)
 from .registry import ToolContext, ToolRegistry, ToolResult, ToolSpec
 
 
@@ -400,7 +407,7 @@ async def _handle_search_external_papers(ctx: ToolContext, args: dict[str, Any])
     except Exception as exc:
         return ToolResult(ok=False, summary="外部论文检索异常", content=f"外部检索异常：{exc}")
 
-    items = result.get("items") or []
+    items = result.get("results") or result.get("items") or []
     if not items:
         return ToolResult(ok=True, summary="外部学术检索无结果", content="未从外部学术数据源检索到候选论文。", data=[])
 
@@ -409,13 +416,14 @@ async def _handle_search_external_papers(ctx: ToolContext, args: dict[str, Any])
     for idx, item in enumerate(items[:limit], start=1):
         authors = ", ".join(a.get("name", "") for a in (item.get("authors") or [])[:3] if isinstance(a, dict) and a.get("name"))
         abstract = " ".join(str(item.get("abstract") or "").split())[:260]
+        arxiv_id = item.get("arxiv_id") or item.get("arxivId")
         compact_items.append(
             {
                 "title": item.get("title"),
                 "authors": item.get("authors") or [],
                 "year": item.get("year"),
                 "doi": item.get("doi"),
-                "arxivId": item.get("arxivId"),
+                "arxivId": arxiv_id,
                 "venue": item.get("venue"),
                 "source": item.get("source"),
                 "url": item.get("url"),
@@ -426,7 +434,7 @@ async def _handle_search_external_papers(ctx: ToolContext, args: dict[str, Any])
         )
         lines.append(
             f"{idx}. {item.get('title')} ({item.get('year') or '?'} | {item.get('source')} | {authors or '未知作者'})\n"
-            f"   DOI: {item.get('doi') or '-'} | arXiv: {item.get('arxivId') or '-'} | PDF: {'有' if item.get('pdfUrl') else '无'}\n"
+            f"   DOI: {item.get('doi') or '-'} | arXiv: {arxiv_id or '-'} | PDF: {'有' if item.get('pdfUrl') else '无'}\n"
             f"   摘要: {abstract or '无'}"
         )
 
@@ -435,6 +443,305 @@ async def _handle_search_external_papers(ctx: ToolContext, args: dict[str, Any])
         summary=f"外部学术检索（{source}）找到 {len(compact_items)} 篇候选论文",
         content="\n\n".join(lines),
         data=compact_items,
+    )
+
+
+async def _handle_search_and_rank_papers(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+    user_intent = str(args.get("user_intent") or args.get("query") or "").strip()
+    raw_queries = args.get("queries")
+    queries = [str(q).strip() for q in raw_queries if str(q).strip()] if isinstance(raw_queries, list) else None
+    if not user_intent and queries:
+        user_intent = queries[0]
+    if not user_intent and not args.get("arxiv_category"):
+        return ToolResult(ok=False, summary="缺少检索主题", content="请提供检索意图 user_intent 或英文关键词 queries。")
+
+    source = str(args.get("source") or "auto").strip().lower()
+    if source not in {"auto", "all", "arxiv", "openalex", "semantic_scholar", "crossref"}:
+        source = "auto"
+
+    def _int_or_none(val: Any) -> int | None:
+        if val in (None, "", 0):
+            return None
+        try:
+            return int(val)
+        except (TypeError, ValueError):
+            return None
+
+    year_from = _int_or_none(args.get("year_from"))
+    year_to = _int_or_none(args.get("year_to"))
+    target_count = _int_or_none(args.get("target_count")) or 20
+    target_count = max(1, min(target_count, 40))
+    arxiv_category = str(args.get("arxiv_category") or "").strip() or None
+    table_name = str(args.get("table_name") or "").strip() or None
+    only_open_access = bool(args.get("only_open_access", False))
+    only_with_pdf = bool(args.get("only_with_pdf", False))
+
+    try:
+        papertable = await run_search_and_rank_pipeline(
+            conn_factory=connect,
+            session_id=ctx.session_id,
+            message_id=ctx.assistant_message_id,
+            turn_id=ctx.turn_id,
+            user_intent=user_intent or f"arXiv {arxiv_category}",
+            queries=queries,
+            source=source,
+            arxiv_category=arxiv_category,
+            year_from=year_from,
+            year_to=year_to,
+            target_count=target_count,
+            only_open_access=only_open_access,
+            only_with_pdf=only_with_pdf,
+            table_name=table_name,
+            on_progress=ctx.on_progress,
+        )
+    except Exception as exc:
+        return ToolResult(ok=False, summary="AI 文献检索筛选失败", content=f"检索筛选异常：{exc}")
+
+    qmeta = papertable.get("queryMeta") or {}
+    funnel = qmeta.get("funnel") or {}
+    rows = papertable.get("rows") or []
+
+    compact_rows = []
+    for idx, row in enumerate(rows, start=1):
+        rel = row.get("relevance") or {}
+        compact_rows.append(
+            {
+                "rank": idx,
+                "rowId": row.get("rowId"),
+                "title": row.get("title"),
+                "year": row.get("year"),
+                "source": row.get("source"),
+                "docType": row.get("docType"),
+                "score": rel.get("score"),
+                "tag": rel.get("tag"),
+                "reasoning": rel.get("reasoning"),
+                "hasPdf": bool(row.get("pdfUrl")),
+                "doi": row.get("doi"),
+                "arxivId": row.get("arxivId"),
+                "localPaperId": row.get("localPaperId"),
+                "abstractSnippet": str(row.get("abstract") or "")[:180],
+            }
+        )
+
+    payload_for_llm = {
+        "papertableId": papertable["id"],
+        "papertableName": papertable["name"],
+        "expandedQueries": qmeta.get("expandedQueries") or [],
+        "yearFrom": qmeta.get("yearFrom"),
+        "yearTo": qmeta.get("yearTo"),
+        "funnel": funnel,
+        "caveats": qmeta.get("caveats") or [],
+        "errors": qmeta.get("errors") or [],
+        "rows": compact_rows,
+    }
+    return ToolResult(
+        ok=True,
+        summary=f"已生成文献表 {papertable['name']}（{len(rows)} 篇）",
+        content=json.dumps(payload_for_llm, ensure_ascii=False, indent=2),
+        data={
+            "papertableId": papertable["id"],
+            "name": papertable["name"],
+            "rowCount": len(rows),
+            "queryMeta": qmeta,
+        },
+        papertables=[papertable],
+        suggestions=papertable.get("suggestions") or [],
+    )
+
+
+async def _handle_get_papertable(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+    table_id = str(args.get("papertable_id") or "").strip()
+    with connect() as conn:
+        if table_id:
+            pt = get_papertable(conn, table_id)
+        else:
+            tables = list_session_papertables(conn, ctx.session_id)
+            if not tables:
+                return ToolResult(ok=False, summary="当前会话暂无文献表", content="当前会话还没有生成 `.papertable` 文献表。")
+            pt = tables[0]
+
+    rows = pt.get("rows") or []
+    compact_rows = []
+    for idx, row in enumerate(rows, start=1):
+        rel = row.get("relevance") or {}
+        compact_rows.append(
+            {
+                "rank": idx,
+                "rowId": row.get("rowId"),
+                "title": row.get("title"),
+                "authors": [a.get("name") for a in (row.get("authors") or [])[:5] if isinstance(a, dict)],
+                "year": row.get("year"),
+                "source": row.get("source"),
+                "venue": row.get("venue"),
+                "score": rel.get("score"),
+                "tag": rel.get("tag"),
+                "reasoning": rel.get("reasoning"),
+                "doi": row.get("doi"),
+                "arxivId": row.get("arxivId"),
+                "pdfUrl": row.get("pdfUrl"),
+                "url": row.get("url"),
+                "localPaperId": row.get("localPaperId"),
+                "abstract": str(row.get("abstract") or "")[:450],
+            }
+        )
+    return ToolResult(
+        ok=True,
+        summary=f"已读取文献表 {pt['name']}（{len(rows)} 篇）",
+        content=json.dumps(
+            {
+                "papertableId": pt["id"],
+                "name": pt["name"],
+                "queryMeta": pt.get("queryMeta") or {},
+                "rows": compact_rows,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        data={"papertableId": pt["id"], "name": pt["name"], "rowCount": len(rows)},
+    )
+
+
+def _resolve_target_papertable_id(ctx: ToolContext, args: dict[str, Any]) -> str | None:
+    explicit = str(args.get("papertable_id") or "").strip()
+    if explicit:
+        return explicit
+    from_ctx = str(ctx.ephemeral_context.get("activePapertableId") or "").strip()
+    if from_ctx:
+        return from_ctx
+    with connect() as conn:
+        tables = list_session_papertables(conn, ctx.session_id)
+    return tables[0]["id"] if tables else None
+
+
+async def _handle_add_papertable_columns(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+    table_id = _resolve_target_papertable_id(ctx, args)
+    if not table_id:
+        return ToolResult(ok=False, summary="当前会话暂无文献表", content="请先生成或指定一张 `.papertable` 文献表，再提取新增分析列。")
+
+    raw_columns = args.get("columns")
+    if not isinstance(raw_columns, list) or not raw_columns:
+        return ToolResult(ok=False, summary="缺少分析列定义", content="请传入要提取的 columns 列表（如 method、datasets、metrics）。")
+
+    overwrite = bool(args.get("overwrite", False))
+    if ctx.on_progress:
+        await ctx.on_progress("extracting_columns", f"正在为文献表提取 {len(raw_columns)} 个结构化分析列...")
+
+    final_table: dict[str, Any] | None = None
+    streamed_updates = False
+    try:
+        async for evt_name, evt_data in stream_extract_papertable_columns(
+            conn_factory=connect,
+            table_id=table_id,
+            columns_input=raw_columns,
+            overwrite=overwrite,
+        ):
+            if evt_name == "papertable_updated":
+                final_table = evt_data
+            if ctx.on_sse_event is not None:
+                streamed_updates = True
+                await ctx.on_sse_event(evt_name, evt_data)
+    except Exception as exc:
+        return ToolResult(ok=False, summary="结构化列提取失败", content=f"提取分析列异常：{exc}")
+
+    if not final_table:
+        return ToolResult(ok=False, summary="未生成列数据", content="未能完成列提取。")
+
+    custom_cols = [c for c in (final_table.get("columns") or []) if c.get("kind") == "custom"]
+    rows = final_table.get("rows") or []
+    compact_rows = []
+    for idx, row in enumerate(rows, start=1):
+        cc = row.get("customCells") or {}
+        compact_rows.append(
+            {
+                "rank": idx,
+                "rowId": row.get("rowId"),
+                "title": row.get("title"),
+                "extracted": {c["key"]: (cc.get(c["key"]) or {}).get("value", "") for c in custom_cols},
+            }
+        )
+
+    return ToolResult(
+        ok=True,
+        summary=f"已为 {final_table['name']} 提取完成 {len(custom_cols)} 个分析列（{len(rows)} 篇）",
+        content=json.dumps(
+            {
+                "papertableId": final_table["id"],
+                "name": final_table["name"],
+                "columns": [{"key": c["key"], "label": c["label"]} for c in custom_cols],
+                "rows": compact_rows,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        data={"papertableId": final_table["id"], "columnCount": len(custom_cols), "rowCount": len(rows)},
+        updated_papertables=[] if streamed_updates else [final_table],
+    )
+
+
+async def _handle_filter_papertable(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+    table_id = _resolve_target_papertable_id(ctx, args)
+    if not table_id:
+        return ToolResult(ok=False, summary="当前会话暂无文献表", content="当前会话还没有 `.papertable` 文献表可供筛选。")
+
+    def _opt_int(val: Any) -> int | None:
+        if val in (None, ""):
+            return None
+        try:
+            return int(val)
+        except (TypeError, ValueError):
+            return None
+
+    def _opt_list(val: Any) -> list[str] | None:
+        if not isinstance(val, list):
+            return None
+        items = [str(x).strip() for x in val if str(x).strip()]
+        return items or None
+
+    with connect() as conn:
+        outcome = filter_papertable_rows(
+            conn,
+            table_id=table_id,
+            min_score=_opt_int(args.get("min_score")),
+            max_score=_opt_int(args.get("max_score")),
+            relevance_tags=_opt_list(args.get("relevance_tags")),
+            sources=_opt_list(args.get("sources")),
+            doc_types=_opt_list(args.get("doc_types")),
+            year_from=_opt_int(args.get("year_from")),
+            year_to=_opt_int(args.get("year_to")),
+            require_pdf=args.get("require_pdf") if isinstance(args.get("require_pdf"), bool) else None,
+            require_open_access=args.get("require_open_access") if isinstance(args.get("require_open_access"), bool) else None,
+            require_in_library=args.get("require_in_library") if isinstance(args.get("require_in_library"), bool) else None,
+            include_keywords=_opt_list(args.get("include_keywords")),
+            exclude_keywords=_opt_list(args.get("exclude_keywords")),
+            keep_row_ids=_opt_list(args.get("keep_row_ids")),
+            remove_row_ids=_opt_list(args.get("remove_row_ids")),
+            sort_by=str(args.get("sort_by")).strip() if args.get("sort_by") else None,
+            limit=_opt_int(args.get("limit")),
+            save_as_new_table=bool(args.get("save_as_new_table", False)),
+            new_table_name=str(args.get("new_table_name") or "").strip() or None,
+        )
+
+    pt = outcome["papertable"]
+    if not outcome["ok"]:
+        return ToolResult(ok=False, summary="筛选命中 0 篇（未修改原表）", content=outcome["message"])
+
+    rows = pt.get("rows") or []
+    summary_payload = {
+        "papertableId": pt["id"],
+        "name": pt["name"],
+        "createdNew": outcome["createdNew"],
+        "beforeCount": outcome["beforeCount"],
+        "afterCount": outcome["afterCount"],
+        "removedCount": outcome["removedCount"],
+        "remainingTitles": [{"rank": i + 1, "rowId": r.get("rowId"), "title": r.get("title"), "score": (r.get("relevance") or {}).get("score")} for i, r in enumerate(rows)],
+    }
+    return ToolResult(
+        ok=True,
+        summary=outcome["message"],
+        content=json.dumps(summary_payload, ensure_ascii=False, indent=2),
+        data=summary_payload,
+        papertables=[pt] if outcome["createdNew"] else [],
+        updated_papertables=[] if outcome["createdNew"] else [pt],
     )
 
 
@@ -574,5 +881,135 @@ def register_knowledge_tools(registry: ToolRegistry) -> None:
             },
             scopes=("paper", "topic", "library", "global"),
             handler=_handle_search_external_papers,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="search_and_rank_papers",
+            group="discovery_read",
+            label="AI 检索筛选并生成文献表",
+            description=(
+                "执行完整的学术文献发现与筛选流水线：自动扩展英文学术检索词，并发检索 arXiv/OpenAlex/Semantic Scholar/Crossref，"
+                "跨源去重后逐篇进行相关性评分与理由生成，并持久化生成可交互的 `.papertable` 文献表。"
+                "适用于用户要求找文献、筛论文、做方向调研或指定年份/篇数的检索请求。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "user_intent": {"type": "string", "description": "用户的完整检索需求描述（保留主题、年份、篇数等限制）。"},
+                    "queries": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "可选：扩展后的 2-4 条英文学术检索词；若不传将自动进行同义词学术扩展。",
+                    },
+                    "source": {
+                        "type": "string",
+                        "enum": ["auto", "arxiv", "openalex", "semantic_scholar", "crossref"],
+                        "description": "学术数据源，默认 auto（多源并发）。",
+                    },
+                    "arxiv_category": {"type": "string", "description": "可选 arXiv 分类，如 cs.CV / cs.CL / cs.AI。"},
+                    "year_from": {"type": "integer", "description": "可选起始年份，如 2026。"},
+                    "year_to": {"type": "integer", "description": "可选结束年份，如 2026。"},
+                    "target_count": {"type": "integer", "description": "目标筛选论文数量（1-40），默认 20。"},
+                    "only_open_access": {"type": "boolean", "description": "是否仅保留开放获取论文。"},
+                    "only_with_pdf": {"type": "boolean", "description": "是否仅保留带 PDF 链接的论文。"},
+                    "table_name": {"type": "string", "description": "可选英文 snake_case 文献表文件名（无需扩展名）。"},
+                },
+                "required": ["user_intent"],
+            },
+            scopes=("paper", "topic", "library", "global"),
+            default_for_scopes=("library", "global"),
+            handler=_handle_search_and_rank_papers,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="get_papertable",
+            group="discovery_read",
+            label="读取文献表详情",
+            description="读取当前会话已生成的 `.papertable` 文献表中的论文条目、相关性评分与摘要，用于多轮追问对比或方法梳理。",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "papertable_id": {"type": "string", "description": "可选文献表 ID；省略则读取当前会话最新生成的一张表。"},
+                },
+            },
+            scopes=("paper", "topic", "library", "global"),
+            default_for_scopes=("library", "global"),
+            handler=_handle_get_papertable,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="add_papertable_columns",
+            group="discovery_read",
+            label="提取文献表分析列",
+            description=(
+                "为当前或指定 `.papertable` 文献表横向新增分析列并逐篇流式抽取内容。"
+                "常用预设列 key：method（研究方法）、datasets（使用数据集）、metrics（评价指标）、"
+                "contribution（核心贡献）、limitations（局限性）、code（代码开源）；也支持自定义任意列名与抽取要求。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "papertable_id": {"type": "string", "description": "可选目标文献表 ID；省略则自动操作当前打开或最新生成的表。"},
+                    "columns": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "key": {"type": "string", "description": "列 key（如 method / datasets / metrics / code 等）。"},
+                                "label": {"type": "string", "description": "展示列名（如 研究方法 (Method)）。"},
+                                "description": {"type": "string", "description": "抽取说明或关注要点。"},
+                            },
+                            "required": ["label"],
+                        },
+                        "description": "要新增抽取的列清单。",
+                    },
+                    "overwrite": {"type": "boolean", "description": "若列已存在，是否重新抽取覆盖，默认 false。"},
+                },
+                "required": ["columns"],
+            },
+            scopes=("paper", "topic", "library", "global"),
+            default_for_scopes=("library", "global"),
+            handler=_handle_add_papertable_columns,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="filter_papertable",
+            group="discovery_read",
+            label="筛选或重排文献表",
+            description=(
+                "按用户多轮对话指令对当前 `.papertable` 文献表进行精准筛选、剔除或重排"
+                "（例如按相关性最低分、标签、年份、PDF 可用性、来源、关键词或指定 rowId 保留/删除），右侧表格会实时同步更新。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "papertable_id": {"type": "string", "description": "可选目标文献表 ID；省略则自动操作当前打开或最新生成的表。"},
+                    "min_score": {"type": "integer", "description": "最低相关性分数（0-100），如 85 或 90。"},
+                    "max_score": {"type": "integer", "description": "最高相关性分数。"},
+                    "relevance_tags": {"type": "array", "items": {"type": "string"}, "description": "保留指定相关性标签，如 [\"Highly Relevant\"]。"},
+                    "sources": {"type": "array", "items": {"type": "string"}, "description": "保留指定来源，如 [\"arxiv\", \"openalex\"]。"},
+                    "doc_types": {"type": "array", "items": {"type": "string"}, "description": "保留指定文献类型，如 [\"Conference\", \"Journal\"]。"},
+                    "year_from": {"type": "integer", "description": "起始年份。"},
+                    "year_to": {"type": "integer", "description": "结束年份。"},
+                    "require_pdf": {"type": "boolean", "description": "true 仅保留有 PDF 链接的论文。"},
+                    "require_open_access": {"type": "boolean", "description": "true 仅保留开放获取论文。"},
+                    "require_in_library": {"type": "boolean", "description": "true 仅保留已在本地库中的论文，false 仅保留未入库论文。"},
+                    "include_keywords": {"type": "array", "items": {"type": "string"}, "description": "标题/摘要/已抽取列必须命中至少一个关键词。"},
+                    "exclude_keywords": {"type": "array", "items": {"type": "string"}, "description": "排除命中这些关键词的论文。"},
+                    "keep_row_ids": {"type": "array", "items": {"type": "string"}, "description": "仅保留指定的 rowId 列表。"},
+                    "remove_row_ids": {"type": "array", "items": {"type": "string"}, "description": "从表中剔除指定的 rowId 列表。"},
+                    "sort_by": {"type": "string", "enum": ["score-desc", "year-desc", "citations-desc"], "description": "可选重排规则。"},
+                    "limit": {"type": "integer", "description": "可选截断数量上限（如仅保留前 10 篇）。"},
+                    "save_as_new_table": {"type": "boolean", "description": "是否另存为新文献表而不覆盖当前表，默认 false。"},
+                    "new_table_name": {"type": "string", "description": "若 save_as_new_table=true，可选新文件名。"},
+                },
+            },
+            scopes=("paper", "topic", "library", "global"),
+            default_for_scopes=("library", "global"),
+            handler=_handle_filter_papertable,
         )
     )

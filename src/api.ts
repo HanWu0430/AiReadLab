@@ -9,9 +9,11 @@ import type {
   DiscoveryCandidateBatchUpdatePayload,
   DiscoveryCandidatePoolItem,
   DiscoveryCandidateUpdatePayload,
+  DiscoveryClearCandidatesResult,
   DiscoveryPdfCheckResult,
   DiscoveryProfile,
   DiscoveryProfilePayload,
+  DiscoveryRefreshAllResult,
   DiscoveryRefreshResult,
   DiscoverySearchResult,
   EmbeddingTestResult,
@@ -176,6 +178,12 @@ export const api = {
     request<DiscoveryProfile>(`/discovery/profiles/${profileId}`, { method: "PATCH", body: JSON.stringify(profile) }),
   deleteDiscoveryProfile: (profileId: number) => request<{ deleted: boolean; id: number }>(`/discovery/profiles/${profileId}`, { method: "DELETE" }),
   refreshDiscoveryProfile: (profileId: number) => request<DiscoveryRefreshResult>(`/discovery/profiles/${profileId}/refresh`, { method: "POST" }),
+  refreshAllDiscoveryProfiles: () => request<DiscoveryRefreshAllResult>("/discovery/profiles/refresh-all", { method: "POST" }),
+  clearDiscoveryProfileCandidates: (profileId: number, mode: "unkept" | "ignored" | "all" = "unkept") =>
+    request<DiscoveryClearCandidatesResult>(`/discovery/profiles/${profileId}/clear-candidates`, {
+      method: "POST",
+      body: JSON.stringify({ mode })
+    }),
   listDiscoveryCandidates: (filters: {
     profileId?: number | null;
     status?: string;

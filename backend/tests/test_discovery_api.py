@@ -304,6 +304,152 @@ def test_discovery_profile_crud_and_persistence(tmp_path, monkeypatch):
     assert [item["id"] for item in listed_after.json()] == [created[0]["id"], created[2]["id"]]
 
 
+def test_discovery_profile_falls_back_query_to_name_and_validates_constraints(tmp_path, monkeypatch):
+    monkeypatch.setenv("PAPER_AGENT_DATA_DIR", str(tmp_path / "app"))
+
+    from backend.app.database import connect, init_db, now_iso
+    from backend.app import main
+    from backend.app.main import app
+
+    captured_queries: list[str] = []
+
+    async def fake_search_discovery(query: str, source: str, limit: int, year_from=None, year_to=None, arxiv_category=None, sort="submitted-desc"):
+        captured_queries.append(query)
+        return {"query": query, "source": source, "arxivCategory": arxiv_category, "total": 0, "results": [], "errors": []}
+
+    monkeypatch.setattr(main, "search_discovery", fake_search_discovery)
+
+    with TestClient(app) as client:
+        fallback_created = client.post(
+            "/discovery/profiles",
+            json={"name": "Composed image retrieval", "query": "", "source": "arxiv"},
+        )
+        assert fallback_created.status_code == 200
+        assert fallback_created.json()["query"] == "Composed image retrieval"
+
+        too_short = client.post(
+            "/discovery/profiles",
+            json={"name": "A", "query": "", "source": "arxiv"},
+        )
+        assert too_short.status_code == 400
+
+        bad_years = client.post(
+            "/discovery/profiles",
+            json={"name": "CIR", "query": "composed image retrieval", "source": "arxiv", "yearFrom": 2026, "yearTo": 2024},
+        )
+        assert bad_years.status_code == 400
+
+        # 模拟历史遗留数据库中 query 为空、arxiv_category 为 NULL 的研究方向记录
+        init_db()
+        now = now_iso()
+        with connect() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO discovery_profiles(
+                    name, query, source, arxiv_category, year_from, year_to,
+                    only_open_access, only_with_pdf, sort, created_at, updated_at
+                ) VALUES(?, '', 'arxiv', NULL, NULL, NULL, 0, 0, 'submitted-desc', ?, ?)
+                """,
+                ("CIR Legacy", now, now),
+            )
+            legacy_id = int(cursor.lastrowid)
+
+        refreshed = client.post(f"/discovery/profiles/{legacy_id}/refresh")
+        assert refreshed.status_code == 200
+        assert captured_queries == ["CIR Legacy"]
+        healed = next(item for item in client.get("/discovery/profiles").json() if item["id"] == legacy_id)
+        assert healed["query"] == "CIR Legacy"
+
+
+def test_discovery_profile_counts_seed_clear_and_refresh_all(tmp_path, monkeypatch):
+    monkeypatch.setenv("PAPER_AGENT_DATA_DIR", str(tmp_path / "app"))
+
+    from backend.app import main
+    from backend.app.main import app
+
+    async def fake_search_discovery(query: str, source: str, limit: int, year_from=None, year_to=None, arxiv_category=None, sort="submitted-desc"):
+        return {
+            "query": query,
+            "source": source,
+            "arxivCategory": arxiv_category,
+            "total": 2,
+            "results": [
+                {
+                    "source": "arxiv",
+                    "externalId": f"{query}-1",
+                    "title": f"Paper 1 for {query}",
+                    "authors": [],
+                    "year": "2026",
+                    "isOpenAccess": True,
+                },
+                {
+                    "source": "arxiv",
+                    "externalId": f"{query}-2",
+                    "title": f"Paper 2 for {query}",
+                    "authors": [],
+                    "year": "2026",
+                    "isOpenAccess": True,
+                },
+            ],
+            "errors": [],
+        }
+
+    monkeypatch.setattr(main, "search_discovery", fake_search_discovery)
+
+    with TestClient(app) as client:
+        # 1. 创建订阅时允许省略 name（自动由 query 推导）并直接写入 seedCandidates
+        seeded = client.post(
+            "/discovery/profiles",
+            json={
+                "name": "",
+                "query": "composed image retrieve",
+                "source": "arxiv",
+                "seedCandidates": [
+                    {"source": "arxiv", "externalId": "seed-keep", "title": "Saved Seed", "authors": []},
+                    {"source": "arxiv", "externalId": "seed-drop", "title": "Unkept Seed", "authors": []},
+                ],
+            },
+        )
+        assert seeded.status_code == 200
+        seeded_data = seeded.json()
+        assert seeded_data["name"] == "composed image retrieve"
+        assert seeded_data["counts"] == {"total": 2, "new": 2, "saved": 0, "ignored": 0, "imported": 0}
+        pid = seeded_data["id"]
+
+        items = client.get("/discovery/candidates", params={"profileId": pid}).json()
+        keep_id = next(item["id"] for item in items if item["title"] == "Saved Seed")
+        client.patch(f"/discovery/candidates/{keep_id}", json={"status": "saved"})
+
+        # 2. 更新关键词并开启 clearUnkept，应清理 new/ignored，保留 saved
+        updated = client.patch(
+            f"/discovery/profiles/{pid}",
+            json={
+                "name": "CIR",
+                "query": "composed image retrieval",
+                "source": "arxiv",
+                "clearUnkept": True,
+            },
+        )
+        assert updated.status_code == 200
+        assert updated.json()["counts"] == {"total": 1, "new": 0, "saved": 1, "ignored": 0, "imported": 0}
+
+        # 3. 再创建一个方向，验证 refresh-all 并发刷新多个方向并汇总统计
+        second = client.post("/discovery/profiles", json={"query": "agentic rag", "source": "arxiv"}).json()
+        batch_refresh = client.post("/discovery/profiles/refresh-all")
+        assert batch_refresh.status_code == 200
+        batch_data = batch_refresh.json()
+        assert batch_data["refreshedProfiles"] == 2
+        assert batch_data["newCount"] == 4
+
+        # 4. clear-candidates 端点清理未保留候选但保留已收藏论文
+        cleared = client.post(f"/discovery/profiles/{pid}/clear-candidates", json={"mode": "unkept"})
+        assert cleared.status_code == 200
+        assert cleared.json()["deleted"] == 2
+        assert cleared.json()["profile"]["counts"]["saved"] == 1
+        assert cleared.json()["profile"]["counts"]["new"] == 0
+        assert second["id"] in [p["id"] for p in client.get("/discovery/profiles").json()]
+
+
 def test_discovery_profile_refresh_upserts_candidates_and_preserves_user_status(tmp_path, monkeypatch):
     monkeypatch.setenv("PAPER_AGENT_DATA_DIR", str(tmp_path / "app"))
 

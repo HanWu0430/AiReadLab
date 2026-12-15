@@ -3,6 +3,7 @@ import {
   Cpu,
   History,
   Loader2,
+  PanelLeftClose,
   PanelRightClose,
   Pin,
   PinOff,
@@ -41,6 +42,7 @@ import type {
 type AgentDrawerProps = {
   open: boolean;
   docked: boolean;
+  dockSide?: "left" | "right";
   width: number;
   knowledgeModeEnabled: boolean;
   activeScope: ActiveWorkspaceScope;
@@ -54,6 +56,7 @@ type AgentDrawerProps = {
   onPendingActionsChange: (count: number) => void;
   onCitationClick: (citation: AgentCitation) => void;
   onActionApplied: (action: AgentActionProposal) => void;
+  onOpenPapertable?: (sessionId: string, tableId: string) => void;
   setMessage: (msg: string) => void;
 };
 
@@ -77,6 +80,7 @@ function matchesScope(session: AgentSession, scope: ActiveWorkspaceScope): boole
 export function AgentDrawer({
   open,
   docked,
+  dockSide = "right",
   width,
   knowledgeModeEnabled,
   activeScope,
@@ -90,6 +94,7 @@ export function AgentDrawer({
   onPendingActionsChange,
   onCitationClick,
   onActionApplied,
+  onOpenPapertable,
   setMessage
 }: AgentDrawerProps) {
   const [sessions, setSessions] = useState<AgentSession[]>([]);
@@ -553,6 +558,44 @@ export function AgentDrawer({
               actions: [...m.actions, evt.data]
             }));
             onActionApplied(evt.data);
+          } else if (evt.event === "papertable_created") {
+            const pt = evt.data;
+            updateAssistant((m) => ({
+              ...m,
+              papertables: [
+                ...(m.papertables ?? []).filter((item) => item.id !== pt.id),
+                {
+                  id: pt.id,
+                  sessionId: pt.sessionId,
+                  messageId: pt.messageId,
+                  turnId: pt.turnId,
+                  name: pt.name,
+                  title: pt.title,
+                  rowCount: pt.rowCount,
+                  queryMeta: pt.queryMeta,
+                  createdAt: pt.createdAt,
+                  updatedAt: pt.updatedAt
+                }
+              ]
+            }));
+          } else if (evt.event === "papertable_updated") {
+            const pt = evt.data;
+            updateAssistant((m) => {
+              const existing = m.papertables ?? [];
+              const hasIt = existing.some((item) => item.id === pt.id);
+              if (!hasIt) return m;
+              return {
+                ...m,
+                papertables: existing.map((item) =>
+                  item.id === pt.id ? { ...item, rowCount: pt.rowCount, updatedAt: pt.updatedAt } : item
+                )
+              };
+            });
+          } else if (evt.event === "suggestions") {
+            updateAssistant((m) => ({
+              ...m,
+              suggestions: evt.data.items
+            }));
           } else if (evt.event === "delta") {
             updateAssistant((m) => ({
               ...m,
@@ -645,9 +688,13 @@ export function AgentDrawer({
   function startResize(event: React.MouseEvent) {
     event.preventDefault();
     draggingRef.current = true;
+    const isLeftDocked = docked && dockSide === "left";
     const onMove = (moveEvent: MouseEvent) => {
       if (!draggingRef.current) return;
-      const nextWidth = Math.max(380, Math.min(720, window.innerWidth - moveEvent.clientX));
+      const rawWidth = isLeftDocked ? moveEvent.clientX : window.innerWidth - moveEvent.clientX;
+      const minW = isLeftDocked ? 300 : 380;
+      const maxW = isLeftDocked ? 540 : 720;
+      const nextWidth = Math.max(minW, Math.min(maxW, rawWidth));
       onResizeWidth(nextWidth);
     };
     const onUp = () => {
@@ -663,11 +710,13 @@ export function AgentDrawer({
     return null;
   }
 
+  const isLeftDocked = docked && dockSide === "left";
+
   return (
     <>
       <aside
-        className={`agent-drawer${docked ? " docked" : " overlay"}`}
-        style={{ width: `${width}px` }}
+        className={`agent-drawer${docked ? " docked" : " overlay"}${isLeftDocked ? " dock-left" : ""}`}
+        style={{ width: `${isLeftDocked ? Math.max(300, Math.min(540, width)) : width}px` }}
         aria-label="AI 研究助手抽屉"
         data-testid="agent-drawer"
       >
@@ -744,7 +793,7 @@ export function AgentDrawer({
               title="收起助手 (Ctrl/Cmd + J)"
               aria-label="关闭助手"
             >
-              <PanelRightClose size={15} />
+              {isLeftDocked ? <PanelLeftClose size={15} /> : <PanelRightClose size={15} />}
             </button>
           </div>
         </header>
@@ -881,6 +930,8 @@ export function AgentDrawer({
               onCitationClick={onCitationClick}
               onConfirmAction={(id) => void handleConfirmAction(id)}
               onRejectAction={(id) => void handleRejectAction(id)}
+              onOpenPapertable={(pt) => onOpenPapertable?.(pt.sessionId, pt.id)}
+              onSelectSuggestion={(prompt) => void handleSend(prompt)}
             />
           )}
           <div ref={messagesEndRef} />

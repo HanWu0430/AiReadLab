@@ -272,3 +272,47 @@ def test_mendeley_download_unwraps_multipart_pdf_envelope(tmp_path, monkeypatch)
     page_count, parsed_text = pdf_tools.inspect_pdf(saved_path)
     assert page_count == 1
     assert "BLIP-2 multipart download verification text" in parsed_text
+
+
+def test_mendeley_download_coalesces_concurrent_requests_and_respects_proxy(tmp_path, monkeypatch):
+    monkeypatch.setenv("PAPER_AGENT_DATA_DIR", str(tmp_path / "app"))
+    for key in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(key, raising=False)
+
+    mendeley_oauth = importlib.import_module("backend.app.mendeley_oauth")
+    mendeley_api = importlib.import_module("backend.app.mendeley_api")
+
+    monkeypatch.setattr(mendeley_oauth.urllib.request, "getproxies", lambda: {"https": "http://127.0.0.1:12450"})
+    assert mendeley_oauth.resolve_system_http_proxy() == "http://127.0.0.1:12450"
+
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:12450")
+    assert mendeley_oauth.resolve_system_http_proxy() is None
+
+    calls = 0
+    target_path = tmp_path / "coalesced.pdf"
+
+    async def fake_access_token():
+        return "token"
+
+    async def slow_download_file(_client, _access_token, _file_item):
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.05)
+        target_path.write_bytes(b"%PDF-1.4\n")
+        return target_path
+
+    monkeypatch.setattr(mendeley_api, "_valid_access_token", fake_access_token)
+    monkeypatch.setattr(mendeley_api, "_download_file", slow_download_file)
+
+    async def run_concurrent():
+        item = {"id": "same-file-id", "file_name": "cirr.pdf", "mime_type": "application/pdf"}
+        return await asyncio.gather(
+            mendeley_api.download_remote_file(item),
+            mendeley_api.download_remote_file(item),
+        )
+
+    first, second = asyncio.run(run_concurrent())
+    assert first == target_path
+    assert second == target_path
+    assert calls == 1
+

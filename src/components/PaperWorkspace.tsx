@@ -5,8 +5,10 @@ import {
   Bookmark,
   Camera,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Columns2,
   Copy,
   Download,
   FileCheck2,
@@ -23,14 +25,18 @@ import {
   Palette,
   PanelRight,
   Pencil,
+  Plus,
   RefreshCw,
   RotateCcw,
   Save,
   Search,
+  Send,
   Sparkles,
   Trash2,
   Wand2,
-  X
+  X,
+  ZoomIn,
+  ZoomOut
 } from "lucide-react";
 import { api } from "../api";
 import { ANNOTATION_COLORS, READ_STATUS_OPTIONS } from "../constants";
@@ -127,8 +133,12 @@ import {
 export function PaperWorkspace({
   paper,
   knowledgeModeEnabled,
+  downloadingFileIds = [],
   navigationRequest,
   onboardingStepId,
+  leftAiOpen = false,
+  onToggleLeftAi,
+  onDownloadMendeleyFile,
   onRefresh,
   setMessage,
   onReaderContextChange,
@@ -137,8 +147,12 @@ export function PaperWorkspace({
 }: {
   paper: Paper;
   knowledgeModeEnabled: boolean;
+  downloadingFileIds?: number[];
   navigationRequest?: ReaderNavigationRequest | null;
   onboardingStepId?: string | null;
+  leftAiOpen?: boolean;
+  onToggleLeftAi?: () => void;
+  onDownloadMendeleyFile?: (fileId: number, fileName?: string) => Promise<void>;
   onRefresh: () => Promise<void>;
   setMessage: (value: string) => void;
   onReaderContextChange?: (context: LiveReaderContext | null) => void;
@@ -154,9 +168,18 @@ export function PaperWorkspace({
   const activeFile = files.find((file) => file.id === selectedFileId) ?? files[0];
   const attachFileInput = useRef<HTMLInputElement>(null);
   const pdfSearchInputRef = useRef<HTMLInputElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const quickNoteInputRef = useRef<HTMLTextAreaElement>(null);
   const pdfActionsRef = useRef<EmbedPdfSessionActions>(NOOP_ACTIONS);
   const appliedNavigationRequestRef = useRef<number | null>(null);
   const appliedReportSyncRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [pdfSessionState, setPdfSessionState] = useState<EmbedPdfBridgeState>(DEFAULT_BRIDGE_STATE);
   const [page, setPage] = useState(() => clampPdfPage(readerPageForFile(initialReaderState, initialFileId) ?? initialReaderState.page ?? 1, initialFile?.page_count));
   const [pages, setPages] = useState<number | null>(activeFile?.page_count ?? null);
@@ -219,6 +242,11 @@ export function PaperWorkspace({
   const [pdfRenderKey, setPdfRenderKey] = useState(0);
   const [editingAnnotationId, setEditingAnnotationId] = useState<number | null>(null);
   const [annotationDraft, setAnnotationDraft] = useState<AnnotationDraft | null>(null);
+  const [annotationSearchQuery, setAnnotationSearchQuery] = useState("");
+  const [annotationColorFilter, setAnnotationColorFilter] = useState<string | null>(null);
+  const [quickNoteText, setQuickNoteText] = useState("");
+  const [navMenuOpen, setNavMenuOpen] = useState(false);
+  const [searchResultsOpen, setSearchResultsOpen] = useState(false);
   const translationActionWorking = translationWorking || annotationWorking;
 
   // Report live reading context (paper, file, page, selected text, report kind) to the global Agent drawer.
@@ -253,9 +281,11 @@ export function PaperWorkspace({
       return `${current.trimEnd()}\n\n${agentReportSyncEvent.content}`;
     });
   }, [agentReportSyncEvent, paper.id]);
-  const readerBusy = working || translationActionWorking || qaWorking || contextWorking || knowledgeWorking || reportWorking;
+  const activeFileDownloading = Boolean(activeFile && downloadingFileIds.includes(activeFile.id));
+  const readerBusy = working || activeFileDownloading || translationActionWorking || qaWorking || contextWorking || knowledgeWorking || reportWorking;
   const readerStatusText = readerBusy
     ? [
+        activeFileDownloading ? "下载 PDF 中" : "",
         translationWorking ? "翻译中" : "",
         annotationWorking ? "批注处理中" : "",
         qaWorking ? "问答中" : "",
@@ -278,16 +308,32 @@ export function PaperWorkspace({
       return;
     }
     setReaderFocusMode(false);
-    setPdfNavigatorCollapsed(false);
     setAssistantCollapsed(false);
     if (onboardingStepId === "detailed-reader-nav") {
       setPdfNavigatorMode("pages");
+      setNavMenuOpen(true);
     } else if (onboardingStepId === "detailed-reader-detail") {
+      setNavMenuOpen(false);
       setAssistantView("metadata");
     } else if (onboardingStepId === "detailed-reader-ai" || onboardingStepId === "brief-reader-assistant" || onboardingStepId === "detailed-reader-report") {
+      setNavMenuOpen(false);
       setAssistantView("annotations");
     }
   }, [onboardingStepId]);
+
+  useEffect(() => {
+    function handleOutsidePointerDown(event: MouseEvent) {
+      const target = event.target as Node | null;
+      if (toolbarRef.current && target && !toolbarRef.current.contains(target)) {
+        setNavMenuOpen(false);
+        setViewMenuOpen(false);
+        setParseMenuOpen(false);
+        setSearchResultsOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleOutsidePointerDown);
+    return () => document.removeEventListener("mousedown", handleOutsidePointerDown);
+  }, []);
 
   const activeReport = paper.reports?.[reportKind]?.content ?? "";
   const currentReport = paper.reports?.[reportKind];
@@ -385,6 +431,14 @@ export function PaperWorkspace({
     setContextResult(null);
     setQaHistory(readQaHistory(paper.id));
   }, [paper.id]);
+
+  useEffect(() => {
+    const preferredFileId = chooseReaderFileId(files, selectedFileId);
+    if (preferredFileId !== selectedFileId) {
+      setSelectedFileId(preferredFileId);
+      setPdfRenderKey((value) => value + 1);
+    }
+  }, [fileIds, selectedFileId]);
 
   useEffect(() => {
     if (pdfNavigatorMode !== "outline" || paperSections) {
@@ -503,8 +557,7 @@ export function PaperWorkspace({
 
   function focusPdfSearch() {
     setToolbarSearchOpen(true);
-    setPdfNavigatorMode("search");
-    setPdfNavigatorCollapsed(false);
+    setSearchResultsOpen(true);
     window.setTimeout(() => pdfSearchInputRef.current?.focus(), 0);
   }
 
@@ -851,7 +904,7 @@ export function PaperWorkspace({
 
     if (request.type === "section") {
       setPdfNavigatorMode("outline");
-      setPdfNavigatorCollapsed(false);
+      setNavMenuOpen(true);
       if (!paperSections && paper.sections) {
         setPaperSections({ paperId: paper.id, total: paper.sections.length, sections: paper.sections });
       }
@@ -864,7 +917,6 @@ export function PaperWorkspace({
     if (request.type === "annotation") {
       setAssistantView("annotations");
       setPdfNavigatorMode("annotations");
-      setPdfNavigatorCollapsed(false);
       const annotation = (paper.annotations ?? []).find((item) => item.id === request.annotationId);
       if (annotation) {
         jumpToAnnotation(annotation);
@@ -877,14 +929,14 @@ export function PaperWorkspace({
     }
 
     if (request.type === "text") {
-      setPdfNavigatorMode("search");
-      setPdfNavigatorCollapsed(false);
       const query = request.query?.trim() ?? "";
       if (query) {
         const matches = pdfTextSearchMatches(activeFile?.parsed_text || "", query);
         const nextSearchIndex = targetPage ? matches.findIndex((match) => match.pageNumber === targetPage) : 0;
         setPdfSearchQuery(query);
         setPdfSearchIndex(Math.max(0, nextSearchIndex));
+        setToolbarSearchOpen(true);
+        setSearchResultsOpen(true);
         if (!targetPage && matches[0]) {
           navigateToPage(matches[0].pageNumber);
           return;
@@ -1647,6 +1699,13 @@ export function PaperWorkspace({
       setMessage("当前文件不是 Mendeley 云端未下载文件。");
       return;
     }
+    if (onDownloadMendeleyFile) {
+      await onDownloadMendeleyFile(file.id, file.original_name ?? undefined);
+      if (mountedRef.current) {
+        await refreshPaperKnowledgeStatus(false);
+      }
+      return;
+    }
     setWorking(true);
     try {
       if (automatic) {
@@ -1790,6 +1849,132 @@ export function PaperWorkspace({
     }
   }
 
+  const annotationFilterColors = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const raw of [...ANNOTATION_COLORS, ...(paper.annotations ?? []).map((item) => item.color || "")]) {
+      const normalized = raw.trim().toLowerCase();
+      if (!normalized || seen.has(normalized)) {
+        continue;
+      }
+      seen.add(normalized);
+      list.push(raw.trim());
+    }
+    return list;
+  }, [paper.annotations]);
+
+  const filteredAnnotations = useMemo(() => {
+    const queryLower = annotationSearchQuery.trim().toLowerCase();
+    const colorLower = annotationColorFilter ? annotationColorFilter.trim().toLowerCase() : null;
+    return (paper.annotations ?? []).filter((annotation) => {
+      if (colorLower && (annotation.color || "#fde047").trim().toLowerCase() !== colorLower) {
+        return false;
+      }
+      if (!queryLower) {
+        return true;
+      }
+      const pageStr = `第 ${annotationPageNumber(annotation) || ""} 页`;
+      return [annotation.text, annotation.translation, annotation.note, pageStr]
+        .filter(Boolean)
+        .some((field) => String(field).toLowerCase().includes(queryLower));
+    });
+  }, [paper.annotations, annotationColorFilter, annotationSearchQuery]);
+
+  async function saveQuickNote() {
+    if (annotationWorking) {
+      return;
+    }
+    const trimmed = quickNoteText.trim();
+    if (!trimmed) {
+      quickNoteInputRef.current?.focus();
+      setMessage("请输入要记录的笔记内容。");
+      return;
+    }
+    const hasSelection = Boolean(selectedText.trim());
+    setAnnotationWorking(true);
+    try {
+      const saved = await api.saveAnnotation(paper.id, {
+        fileId: activeFile?.id,
+        text: hasSelection ? selectedText.trim() : trimmed,
+        translation: hasSelection && translation.trim() ? translation.trim() : null,
+        note: hasSelection ? trimmed : null,
+        pageNumber: page,
+        color: annotationColor,
+        position: hasSelection ? selectionPosition : null
+      });
+      setQuickNoteText("");
+      await onRefresh();
+      setAssistantView("annotations");
+      setMessage(saved.merged ? "已更新同段文本的批注笔记" : "笔记已保存");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setAnnotationWorking(false);
+    }
+  }
+
+  function handleQuickAskAi() {
+    const trimmed = quickNoteText.trim();
+    if (trimmed && onAskAgent) {
+      onAskAgent({
+        paperId: paper.id,
+        paperTitle: paper.title || `论文 #${paper.id}`,
+        fileId: activeFile?.id ?? null,
+        pageNumber: page,
+        selectedText: selectedText.trim() || undefined,
+        prompt: trimmed
+      });
+      setQuickNoteText("");
+      return;
+    }
+    if (onToggleLeftAi) {
+      onToggleLeftAi();
+      return;
+    }
+    onAskAgent?.({
+      paperId: paper.id,
+      paperTitle: paper.title || `论文 #${paper.id}`,
+      fileId: activeFile?.id ?? null,
+      pageNumber: page,
+      selectedText: selectedText.trim() || undefined
+    });
+  }
+
+  function openNewAnnotationFlow() {
+    setAssistantCollapsed(false);
+    setAssistantView("annotations");
+    window.setTimeout(() => quickNoteInputRef.current?.focus(), 0);
+  }
+
+  function exportAnnotationsMarkdown() {
+    if (filteredAnnotations.length === 0) {
+      setMessage("当前没有可导出的批注或笔记。");
+      return;
+    }
+    const lines = [
+      `# ${paper.title || `论文 #${paper.id}`} · 批注与笔记`,
+      "",
+      ...filteredAnnotations.flatMap((annotation) => {
+        const pageNum = annotationPageNumber(annotation);
+        const heading = `## 第 ${pageNum || "-"} 页 · ${sourceLabel(annotation.source)}`;
+        const body = [
+          heading,
+          "",
+          `> ${annotation.text}`,
+          annotation.translation ? `\n**译文**：${annotation.translation}` : "",
+          annotation.note ? `\n**笔记**：${annotation.note}` : "",
+          ""
+        ].filter(Boolean);
+        return body;
+      })
+    ];
+    downloadTextFile(`${safeExportName(paper.title || "paper")}-annotations.md`, lines.join("\n"), "text/markdown;charset=utf-8");
+    setMessage(`已导出 ${filteredAnnotations.length} 条批注与笔记`);
+  }
+
+  const totalPageDisplay = pages || activeFile?.page_count || "-";
+  const allAnnotationsCount = (paper.annotations ?? []).length;
+
   return (
     <>
       <EmbedPdfSessionProvider
@@ -1825,799 +2010,1111 @@ export function PaperWorkspace({
         onMessage={setMessage}
       >
         <EmbedPdfBridgeSync onStateChange={setPdfSessionState} actionsRef={pdfActionsRef} />
-        <div className={`workspace ${assistantCollapsed ? "assistant-collapsed" : ""} ${pdfNavigatorCollapsed ? "pdf-nav-collapsed" : ""} ${readerFocusMode ? "reader-focus-mode" : ""}`} data-tour-id="reader-workspace">
-	      <aside className="pdf-nav-pane" data-tour-id="reader-nav">
-        {pdfNavigatorCollapsed ? (
-          <button className="pdf-nav-rail-button" onClick={() => setPdfNavigatorCollapsed(false)} type="button" title="展开阅读导航">
-            <FileText size={16} />
-            <span>导航</span>
-          </button>
-        ) : (
-          <>
-            <header className="pdf-nav-header">
-              <div>
-                <span>阅读导航</span>
-                <small>{activeFile ? fileDisplayName(activeFile, files.findIndex((file) => file.id === activeFile.id)) : "暂无 PDF"}</small>
-              </div>
-              <button className="icon-button" onClick={() => setPdfNavigatorCollapsed(true)} type="button" title="收起阅读导航">
-                <ChevronLeft size={16} />
-              </button>
-            </header>
-            <div className="pdf-nav-tabs" role="tablist" aria-label="PDF 阅读导航">
-              <button className={pdfNavigatorMode === "pages" ? "selected" : ""} onClick={() => setPdfNavigatorMode("pages")} type="button">
-                <FileText size={14} />
-                页面
-              </button>
-              <button className={pdfNavigatorMode === "thumbnails" ? "selected" : ""} onClick={() => setPdfNavigatorMode("thumbnails")} type="button">
-                <FileText size={14} />
-                缩略
-              </button>
-              <button className={pdfNavigatorMode === "outline" ? "selected" : ""} onClick={() => setPdfNavigatorMode("outline")} type="button">
-                <ListTree size={14} />
-                目录
-              </button>
-              <button className={pdfNavigatorMode === "bookmarks" ? "selected" : ""} onClick={() => setPdfNavigatorMode("bookmarks")} type="button">
-                <Bookmark size={14} />
-                书签
-              </button>
-              <button className={pdfNavigatorMode === "search" ? "selected" : ""} onClick={() => setPdfNavigatorMode("search")} type="button">
-                <Search size={14} />
-                搜索
-              </button>
-              <button className={pdfNavigatorMode === "annotations" ? "selected" : ""} onClick={() => setPdfNavigatorMode("annotations")} type="button">
-                <Highlighter size={14} />
-                批注
-              </button>
-            </div>
-            <div className="pdf-nav-content">
-              {pdfNavigatorMode === "pages" && (
-                <div className="pdf-page-nav-list">
-                  {pdfNavigationPages.length === 0 ? (
-                    <p className="pdf-nav-empty">打开 PDF 后显示页码导航。</p>
-                  ) : (
-                    pdfNavigationPages.map((item) => (
-                      <button className={item.pageNumber === page ? "selected" : ""} key={item.pageNumber} onClick={() => navigateToPage(item.pageNumber)} type="button">
-                        <strong>第 {item.pageNumber} 页</strong>
-                        <span>
-                          {item.annotationCount > 0 ? `${item.annotationCount} 条批注` : "无批注"}
-                          {item.searchCount > 0 ? ` · ${item.searchCount} 个匹配` : ""}
-                        </span>
-                      </button>
-                    ))
-                  )}
-                  {pdfPageCount > pdfNavigationPages.length && <p className="pdf-nav-empty">已显示前 {pdfNavigationPages.length} 页，可用页码框跳转更后面的页面。</p>}
-                </div>
-              )}
-              {pdfNavigatorMode === "thumbnails" && (
-                <div className="pdf-thumbnail-nav-list">
-                  {!fileUrl ? (
-                    <p className="pdf-nav-empty">打开 PDF 后显示页面缩略图。</p>
-                  ) : (
-                    <EmbedPdfThumbnailList
-                      pageCount={pdfPageCount}
-                      currentPage={page}
-                      annotations={activeFileAnnotations}
-                      searchMatches={pdfSearchMatches}
-                      onSelectPage={(targetPage) => navigateToPage(targetPage, { recordHistory: true })}
-                    />
-                  )}
-                  {pdfPageCount > pdfNavigationPages.length && (
-                    <p className="pdf-nav-empty">已显示前 {pdfNavigationPages.length} 页，可用页码框跳转更后面的页面。</p>
-                  )}
-                </div>
-              )}
-              {pdfNavigatorMode === "outline" && (
-                <div className="pdf-outline-nav-list">
-                  {pdfSessionState.outlineLoading ? (
-                    <p className="pdf-nav-empty">正在读取 PDF 目录...</p>
-                  ) : pdfSessionState.outlineItems.length > 0 ? (
-                    pdfSessionState.outlineItems.map((item) => (
-                      <button
-                        className={item.pageNumber === page ? "selected" : ""}
-                        key={item.id}
-                        onClick={() => pdfActionsRef.current.activateOutlineItem(item.refKey)}
-                        style={{ "--outline-depth": item.depth } as CSSProperties}
-                        type="button"
-                      >
-                        <strong>{item.title}</strong>
-                        <span>{item.pageNumber ? `第 ${item.pageNumber} 页` : "文档内书签"}</span>
-                      </button>
-                    ))
-                  ) : (
-                    <p className="pdf-nav-empty">当前 PDF 没有内置目录。</p>
-                  )}
+        <div
+          className={`workspace reader-logically ${assistantCollapsed ? "assistant-collapsed" : ""} ${readerFocusMode ? "reader-focus-mode" : ""}`}
+          data-tour-id="reader-workspace"
+        >
+          <section className="pdf-column" data-tour-id="reader-pdf-column">
+            <input
+              ref={attachFileInput}
+              type="file"
+              accept="application/pdf"
+              hidden
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void attachPdfToCurrentPaper(file);
+                event.target.value = "";
+              }}
+            />
 
-                  <div className="pdf-nav-sections-block">
-                    <div className="pdf-nav-sections-header">
-                      <span>自动解析章节 ({paperSections?.sections.length ?? 0})</span>
-                      <button type="button" onClick={parseSectionsForCurrentPaper} disabled={knowledgeWorking}>
-                        {knowledgeWorking ? <Loader2 className="spin" size={12} /> : <RefreshCw size={12} />}
-                        解析
-                      </button>
-                    </div>
-                    {paperSections && paperSections.sections.length > 0 ? (
-                      paperSections.sections.map((section) => (
-                        <button
-                          key={section.id}
-                          className={section.pageStart === page ? "selected" : ""}
-                          disabled={!section.pageStart}
-                          onClick={() => jumpToPaperSection(section)}
-                          type="button"
-                        >
-                          <strong>{section.order}. {section.title}</strong>
-                          <span>{sectionPageLabel(section)}</span>
-                        </button>
-                      ))
-                    ) : (
-                      <p className="pdf-nav-empty">点击“解析”可从已提取正文自动识别章节导航。</p>
-                    )}
-                  </div>
-                </div>
-              )}
-              {pdfNavigatorMode === "bookmarks" && (
-                <div className="pdf-bookmark-nav-list">
+            <div className="pdf-toolbar" ref={toolbarRef} data-tour-id="reader-toolbar">
+              {/* Left: AI assistant toggle, compact navigator popover, and quick new-note button */}
+              <div className="pdf-toolbar-group pdf-toolbar-left">
+                {(onToggleLeftAi || onAskAgent) && (
                   <button
-                    className={currentPageBookmark ? "selected" : ""}
-                    onClick={togglePageBookmark}
-                    disabled={!activeFile}
                     type="button"
-                  >
-                    <Bookmark size={14} />
-                    <strong>{currentPageBookmark ? `取消第 ${page} 页书签` : `收藏第 ${page} 页`}</strong>
-                    <span>{currentPageBookmark ? "已收藏" : "点击添加"}</span>
-                  </button>
-                  {pdfBookmarks.length === 0 ? (
-                    <p className="pdf-nav-empty">当前 PDF 还没有手动书签。点击上方或“视图”菜单即可收藏当前页。</p>
-                  ) : (
-                    pdfBookmarks.map((bookmark) => (
-                      <button className={bookmark.page === page ? "selected" : ""} key={bookmark.id} onClick={() => navigateToPage(bookmark.page, { recordHistory: true })} type="button">
-                        <Bookmark size={14} />
-                        <strong>{bookmark.label}</strong>
-                        <span>{formatBookmarkTime(bookmark.createdAt)}</span>
-                        <span
-                          className="pdf-bookmark-delete"
-                          role="button"
-                          tabIndex={0}
-                          title="删除书签"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            deleteBookmark(bookmark.id);
-                          }}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter" || event.key === " ") {
-                              event.preventDefault();
-                              event.stopPropagation();
-                              deleteBookmark(bookmark.id);
-                            }
-                          }}
-                        >
-                          <Trash2 size={13} />
-                        </span>
-                      </button>
-                    ))
-                  )}
-                </div>
-              )}
-              {pdfNavigatorMode === "search" && (
-                <div className="pdf-search-result-list">
-                  {!pdfSearchQuery.trim() ? (
-                    <p className="pdf-nav-empty">在工具栏输入关键词后，这里会显示正文匹配片段。</p>
-                  ) : pdfSearchMatches.length === 0 ? (
-                    <p className="pdf-nav-empty">
-                      {pdfSessionState.ready && pdfSessionState.searchStatus === "searching"
-                        ? "正在 PDF 正文中检索..."
-                        : pdfSessionState.ready || activeFile?.parsed_text
-                          ? "没有找到匹配片段。"
-                          : "正在等待 PDF 加载或尚未解析正文。"}
-                    </p>
-                  ) : (
-                    pdfSearchMatches.slice(0, 80).map((match, index) => (
-                      <button className={index === activePdfSearchIndex ? "selected" : ""} key={`${match.pageNumber}-${match.index}-${index}`} onClick={() => jumpToPdfSearchMatch(index)} type="button">
-                        <strong>第 {match.pageNumber} 页 · 匹配 {index + 1}</strong>
-                        <span>{match.snippet}</span>
-                      </button>
-                    ))
-                  )}
-                </div>
-              )}
-              {pdfNavigatorMode === "annotations" && (
-                <div className="pdf-annotation-nav-list">
-                  {activeFileAnnotations.length === 0 ? (
-                    <p className="pdf-nav-empty">当前 PDF 还没有批注。</p>
-                  ) : (
-                    activeFileAnnotations.map((annotation) => (
-                      <button key={annotation.id} onClick={() => jumpToAnnotation(annotation)} type="button">
-                        <i style={{ backgroundColor: annotation.color || "#fde047" }} />
-                        <strong>第 {annotationPageNumber(annotation) || "-"} 页</strong>
-                        <span>{singleLine(annotation.text)}</span>
-                      </button>
-                    ))
-                  )}
-                </div>
-              )}
-            </div>
-          </>
-        )}
-      </aside>
-	      <section className="pdf-column" data-tour-id="reader-pdf-column">
-        <input
-          ref={attachFileInput}
-          type="file"
-          accept="application/pdf"
-          hidden
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            if (file) void attachPdfToCurrentPaper(file);
-            event.target.value = "";
-          }}
-        />
-        <div className="pdf-toolbar" data-tour-id="reader-toolbar">
-          {/* Left: Navigation, jump-back, and interaction tools */}
-          <div className="pdf-toolbar-group">
-            <button onClick={previousPage} disabled={page <= 1} title="上一页" type="button" className="toolbar-icon-btn">
-              <ChevronLeft size={16} />
-            </button>
-            <span className="page-indicator">
-              <input
-                inputMode="numeric"
-                value={pageInput}
-                onChange={(event) => setPageInput(event.target.value.replace(/[^\d]/g, ""))}
-                onBlur={jumpToTypedPage}
-                onKeyDown={(event) => { if (event.key === "Enter") jumpToTypedPage(); }}
-                className="page-input"
-              />
-              <span className="page-total">/ {pages || activeFile?.page_count || "-"}</span>
-            </span>
-            <button onClick={nextPage} disabled={page >= (pages || activeFile?.page_count || 1)} title="下一页" type="button" className="toolbar-icon-btn">
-              <ChevronRight size={16} />
-            </button>
-            {pdfSessionState.canJumpBack && pdfSessionState.jumpBackPage !== null && (
-              <button
-                onClick={() => pdfActionsRef.current.jumpBack()}
-                title={`返回跳转前的第 ${pdfSessionState.jumpBackPage} 页`}
-                type="button"
-                className="toolbar-btn-compact epdf-toolbar-jumpback"
-              >
-                <ArrowLeft size={14} />
-                <span>返回 p.{pdfSessionState.jumpBackPage}</span>
-              </button>
-            )}
-            <div className="toolbar-segmented-tools" role="group" aria-label="鼠标工具模式">
-              <button
-                type="button"
-                className={`toolbar-icon-btn ${pdfSessionState.activeTool === "pointer" ? "active" : ""}`}
-                onClick={() => pdfActionsRef.current.setActiveTool("pointer")}
-                title="选择文本与批注"
-                aria-label="选择工具"
-              >
-                <MousePointer2 size={14} />
-              </button>
-              <button
-                type="button"
-                className={`toolbar-icon-btn ${pdfSessionState.activeTool === "pan" ? "active" : ""}`}
-                onClick={() => pdfActionsRef.current.setActiveTool("pan")}
-                title="抓手拖拽页面"
-                aria-label="抓手工具"
-              >
-                <Hand size={14} />
-              </button>
-              <button
-                type="button"
-                className={`toolbar-icon-btn ${pdfSessionState.activeTool === "snapshot" ? "active" : ""}`}
-                onClick={() => pdfActionsRef.current.setActiveTool("snapshot")}
-                title="框选图表/公式区域截图标注"
-                aria-label="框选区域工具"
-              >
-                <Camera size={14} />
-              </button>
-            </div>
-          </div>
-
-          {/* Center: Truncated Paper Title & Year */}
-          <div className="pdf-toolbar-paper-info" title={`${paper.title}\n作者：${paper.authors?.map((a) => a.name).join(", ") || "未知作者"}${readingProgressPercent ? `\n当前进度：${readingProgressPercent}%` : ""}`}>
-            <span className="paper-info-title">{paper.title}</span>
-            <span className="paper-info-year">({paper.year || "未知"})</span>
-          </div>
-
-          {/* Right: Dropdowns and Layout Actions (Sleek & Compact) */}
-          <div className="pdf-toolbar-group pdf-toolbar-right-actions">
-            
-            {/* Read status select dropdown */}
-            <label className="toolbar-pills-select" title="阅读状态">
-              <select value={paper.read_status} disabled={working} onChange={(event) => updateReadStatus(event.target.value)}>
-                {READ_STATUS_OPTIONS.map((opt) => (
-                  <option value={opt.value} key={opt.value}>{opt.label}</option>
-                ))}
-              </select>
-            </label>
-
-            {/* Dynamic Search Box */}
-            <div className="toolbar-search-container">
-              {!toolbarSearchOpen ? (
-                <button className="toolbar-btn-compact" onClick={() => setToolbarSearchOpen(true)} type="button" title="在正文中搜索 (Ctrl/Cmd+F)">
-                  <Search size={15} />
-                  <span>搜索</span>
-                </button>
-              ) : (
-                <div className="toolbar-search-active-box">
-                  <Search size={14} />
-                  <input
-                    ref={pdfSearchInputRef}
-                    value={pdfSearchQuery}
-                    onChange={(event) => {
-                      setPdfSearchQuery(event.target.value);
-                      setPdfSearchIndex(0);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        jumpToPdfSearchMatch(activePdfSearchIndex + (event.shiftKey ? -1 : 1));
+                    className={`lg-toolbar-pill lg-ai-toggle ${leftAiOpen ? "active" : ""}`}
+                    onClick={() => {
+                      if (onToggleLeftAi) {
+                        onToggleLeftAi();
+                      } else if (onAskAgent) {
+                        onAskAgent({
+                          paperId: paper.id,
+                          paperTitle: paper.title || `论文 #${paper.id}`,
+                          fileId: activeFile?.id ?? null,
+                          pageNumber: page,
+                          selectedText: selectedText.trim() || undefined
+                        });
                       }
                     }}
-                    placeholder="搜索 PDF 正文..."
-                    autoFocus
-                  />
-                  <span className="search-count-badge">
-                    {pdfSearchMatches.length ? `${activePdfSearchIndex + 1}/${pdfSearchMatches.length}` : "0"}
-                  </span>
-                  <button onClick={() => jumpToPdfSearchMatch(activePdfSearchIndex - 1)} disabled={pdfSearchMatches.length === 0} type="button" className="search-nav-btn"><ChevronLeft size={13} /></button>
-                  <button onClick={() => jumpToPdfSearchMatch(activePdfSearchIndex + 1)} disabled={pdfSearchMatches.length === 0} type="button" className="search-nav-btn"><ChevronRight size={13} /></button>
-                  <button onClick={() => { setToolbarSearchOpen(false); setPdfSearchQuery(""); }} type="button" className="search-close-btn"><X size={13} /></button>
-                </div>
-              )}
-            </div>
+                    title="展开/收起左侧 AI 助手 (Cmd/Ctrl + J)"
+                  >
+                    <Sparkles size={13} />
+                    <span>AI 助手</span>
+                  </button>
+                )}
 
-            {/* View options dropdown (zoom, scroll, spread, theme, rotation, bookmark) */}
-            <div className="toolbar-dropdown-container">
-              <button
-                className={`toolbar-dropdown-trigger ${viewMenuOpen ? "active" : ""}`}
-                onClick={() => {
-                  setParseMenuOpen(false);
-                  setViewMenuOpen((open) => !open);
-                }}
-                type="button"
-                title={`视图与缩放 (当前: ${zoomLabel})`}
-              >
-                <Palette size={15} />
-                <span>视图 ({zoomLabel})</span>
-              </button>
-              {viewMenuOpen && (
-                <div className="toolbar-dropdown-menu">
-                  <div className="dropdown-section-title">缩放比例</div>
-                  <button className={viewMode === "auto" ? "selected" : ""} onClick={() => { setViewMenuOpen(false); applyPdfZoomOption("auto"); }} type="button">自适应大小</button>
-                  <button className={viewMode === "fit-width" ? "selected" : ""} onClick={() => { setViewMenuOpen(false); applyPdfZoomOption("fit-width"); }} type="button">适合页宽</button>
-                  <button className={viewMode === "fit-page" ? "selected" : ""} onClick={() => { setViewMenuOpen(false); applyPdfZoomOption("fit-page"); }} type="button">适合整页</button>
-                  <button className={viewMode === "custom" && Math.abs(scale - 1) < 0.05 ? "selected" : ""} onClick={() => { setViewMenuOpen(false); applyPdfZoomOption("1"); }} type="button">100% 原始大小</button>
-                  <button className={viewMode === "custom" && Math.abs(scale - 1.25) < 0.05 ? "selected" : ""} onClick={() => { setViewMenuOpen(false); applyPdfZoomOption("1.25"); }} type="button">125% 舒适阅读</button>
-                  <button className={viewMode === "custom" && Math.abs(scale - 1.5) < 0.05 ? "selected" : ""} onClick={() => { setViewMenuOpen(false); applyPdfZoomOption("1.5"); }} type="button">150% 放大</button>
-                  <button className={viewMode === "custom" && Math.abs(scale - 2) < 0.05 ? "selected" : ""} onClick={() => { setViewMenuOpen(false); applyPdfZoomOption("2"); }} type="button">200% 超大</button>
-                  <div className="dropdown-divider"></div>
-                  <div className="dropdown-section-title">页面与双页布局</div>
-                  <button onClick={() => { setViewMenuOpen(false); setPageLayout((v) => v === "single" ? "continuous" : "single"); }} type="button">
-                    切换为 {pageLayout === "continuous" ? "单页翻页" : "连续滚动"}
+                <div className="toolbar-dropdown-container" data-tour-id="reader-nav">
+                  <button
+                    type="button"
+                    className={`lg-toolbar-pill ${navMenuOpen ? "active" : ""}`}
+                    onClick={() => {
+                      setViewMenuOpen(false);
+                      setParseMenuOpen(false);
+                      setSearchResultsOpen(false);
+                      setNavMenuOpen((open) => !open);
+                    }}
+                    title="目录、缩略图、页码与书签"
+                  >
+                    <ListTree size={13} />
+                    <span>目录</span>
+                    <ChevronDown size={12} />
                   </button>
-                  <button className={spreadMode === "none" ? "selected" : ""} onClick={() => { setViewMenuOpen(false); setSpreadMode("none"); }} type="button">单列视图</button>
-                  <button className={spreadMode === "odd" ? "selected" : ""} onClick={() => { setViewMenuOpen(false); setSpreadMode("odd"); }} type="button">双页阅读（封面独立）</button>
-                  <button className={spreadMode === "even" ? "selected" : ""} onClick={() => { setViewMenuOpen(false); setSpreadMode("even"); }} type="button">双页并排</button>
-                  <button onClick={() => { setViewMenuOpen(false); rotatePdfClockwise(); }} type="button">
-                    顺时针旋转 (当前 {pdfRotation}°)
-                  </button>
-                  <div className="dropdown-divider"></div>
-                  <div className="dropdown-section-title">纸张色调与书签</div>
-                  <button className={readerTheme === "light" ? "selected" : ""} onClick={() => { setViewMenuOpen(false); setReaderTheme("light"); }} type="button">默认白底</button>
-                  <button className={readerTheme === "warm" ? "selected" : ""} onClick={() => { setViewMenuOpen(false); setReaderTheme("warm"); }} type="button">护眼米黄</button>
-                  <button className={readerTheme === "dark" ? "selected" : ""} onClick={() => { setViewMenuOpen(false); setReaderTheme("dark"); }} type="button">深色夜间</button>
-                  <button onClick={() => { setViewMenuOpen(false); togglePageBookmark(); }} disabled={!activeFile} type="button">
-                    {currentPageBookmark ? `取消第 ${page} 页书签` : `收藏第 ${page} 页`}
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* More actions dropdown (Parse/Index + File in one) */}
-            <div className="toolbar-dropdown-container">
-              <button
-                className={`toolbar-dropdown-trigger ${parseMenuOpen ? "active" : ""}`}
-                onClick={() => {
-                  setViewMenuOpen(false);
-                  setParseMenuOpen((open) => !open);
-                }}
-                type="button"
-                title="更多操作"
-              >
-                <MoreHorizontal size={15} />
-              </button>
-              {parseMenuOpen && (
-                <div className="toolbar-dropdown-menu" style={{ right: 0, left: "auto" }}>
-                  <div className="dropdown-section-title">解析与文件</div>
-                  <button onClick={() => { setParseMenuOpen(false); parseCurrentPaper().catch((err) => setMessage(err.message)); }} disabled={working || !activeFile || activeFileIsRemote} type="button">重新解析 PDF</button>
-                  {files.length > 1 && (
-                    <>
-                      <div className="dropdown-divider"></div>
-                      <div className="dropdown-section-title">切换 PDF 附件</div>
-                      {files.map((file, idx) => (
+                  {navMenuOpen && (
+                    <div className="lg-nav-popover" role="dialog" aria-label="PDF 导航面板">
+                      <div className="lg-nav-popover-tabs" role="tablist" aria-label="PDF 阅读导航">
                         <button
-                          key={file.id}
-                          className={file.id === activeFile?.id ? "selected" : ""}
-                          onClick={() => {
-                            setParseMenuOpen(false);
-                            setSelectedFileId(file.id);
-                          }}
+                          className={pdfNavigatorMode === "outline" ? "selected" : ""}
+                          onClick={() => setPdfNavigatorMode("outline")}
                           type="button"
                         >
-                          {fileDisplayName(file, idx)}
+                          目录
                         </button>
-                      ))}
-                    </>
-                  )}
-                  <div className="dropdown-divider"></div>
-                  <div className="dropdown-section-title">文件管理</div>
-                  {activeFileIsRemote && (
-                    <button onClick={() => { setParseMenuOpen(false); downloadMendeleyFileForCurrentPaper().catch((err) => setMessage(err.message)); }} disabled={working} type="button">下载 Mendeley PDF</button>
-                  )}
-                  <button onClick={() => { setParseMenuOpen(false); attachFileInput.current?.click(); }} disabled={working} type="button">关联 PDF 文件</button>
-                  {paper.arxiv_id && files.length === 0 && (
-                    <button onClick={() => { setParseMenuOpen(false); downloadArxivPdfForCurrentPaper().catch((err) => setMessage(err.message)); }} disabled={working} type="button">下载 arXiv PDF</button>
+                        <button
+                          className={pdfNavigatorMode === "thumbnails" ? "selected" : ""}
+                          onClick={() => setPdfNavigatorMode("thumbnails")}
+                          type="button"
+                        >
+                          缩略图
+                        </button>
+                        <button
+                          className={pdfNavigatorMode === "pages" ? "selected" : ""}
+                          onClick={() => setPdfNavigatorMode("pages")}
+                          type="button"
+                        >
+                          页码
+                        </button>
+                        <button
+                          className={pdfNavigatorMode === "bookmarks" ? "selected" : ""}
+                          onClick={() => setPdfNavigatorMode("bookmarks")}
+                          type="button"
+                        >
+                          书签
+                        </button>
+                      </div>
+                      <div className="lg-nav-popover-body">
+                        {pdfNavigatorMode === "outline" && (
+                          <div className="pdf-outline-nav-list">
+                            {pdfSessionState.outlineLoading ? (
+                              <p className="pdf-nav-empty">正在读取 PDF 目录...</p>
+                            ) : pdfSessionState.outlineItems.length > 0 ? (
+                              pdfSessionState.outlineItems.map((item) => (
+                                <button
+                                  className={item.pageNumber === page ? "selected" : ""}
+                                  key={item.id}
+                                  onClick={() => {
+                                    pdfActionsRef.current.activateOutlineItem(item.refKey);
+                                    setNavMenuOpen(false);
+                                  }}
+                                  style={{ "--outline-depth": item.depth } as CSSProperties}
+                                  type="button"
+                                >
+                                  <strong>{item.title}</strong>
+                                  <span>{item.pageNumber ? `第 ${item.pageNumber} 页` : "文档内书签"}</span>
+                                </button>
+                              ))
+                            ) : (
+                              <p className="pdf-nav-empty">当前 PDF 没有内置目录。</p>
+                            )}
+
+                            <div className="pdf-nav-sections-block">
+                              <div className="pdf-nav-sections-header">
+                                <span>自动解析章节 ({paperSections?.sections.length ?? 0})</span>
+                                <button type="button" onClick={parseSectionsForCurrentPaper} disabled={knowledgeWorking}>
+                                  {knowledgeWorking ? <Loader2 className="spin" size={12} /> : <RefreshCw size={12} />}
+                                  解析
+                                </button>
+                              </div>
+                              {paperSections && paperSections.sections.length > 0 ? (
+                                paperSections.sections.map((section) => (
+                                  <button
+                                    key={section.id}
+                                    className={section.pageStart === page ? "selected" : ""}
+                                    disabled={!section.pageStart}
+                                    onClick={() => {
+                                      jumpToPaperSection(section);
+                                      setNavMenuOpen(false);
+                                    }}
+                                    type="button"
+                                  >
+                                    <strong>{section.order}. {section.title}</strong>
+                                    <span>{sectionPageLabel(section)}</span>
+                                  </button>
+                                ))
+                              ) : (
+                                <p className="pdf-nav-empty">点击“解析”可从已提取正文自动识别章节导航。</p>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        {pdfNavigatorMode === "thumbnails" && (
+                          <div className="pdf-thumbnail-nav-list">
+                            {!fileUrl ? (
+                              <p className="pdf-nav-empty">打开 PDF 后显示页面缩略图。</p>
+                            ) : (
+                              <EmbedPdfThumbnailList
+                                pageCount={pdfPageCount}
+                                currentPage={page}
+                                annotations={activeFileAnnotations}
+                                searchMatches={pdfSearchMatches}
+                                onSelectPage={(targetPage) => {
+                                  navigateToPage(targetPage, { recordHistory: true });
+                                  setNavMenuOpen(false);
+                                }}
+                              />
+                            )}
+                            {pdfPageCount > pdfNavigationPages.length && (
+                              <p className="pdf-nav-empty">已显示前 {pdfNavigationPages.length} 页，可用页码框跳转更后面的页面。</p>
+                            )}
+                          </div>
+                        )}
+
+                        {pdfNavigatorMode === "pages" && (
+                          <div className="pdf-page-nav-list">
+                            {pdfNavigationPages.length === 0 ? (
+                              <p className="pdf-nav-empty">打开 PDF 后显示页码导航。</p>
+                            ) : (
+                              pdfNavigationPages.map((item) => (
+                                <button
+                                  className={item.pageNumber === page ? "selected" : ""}
+                                  key={item.pageNumber}
+                                  onClick={() => {
+                                    navigateToPage(item.pageNumber);
+                                    setNavMenuOpen(false);
+                                  }}
+                                  type="button"
+                                >
+                                  <strong>第 {item.pageNumber} 页</strong>
+                                  <span>
+                                    {item.annotationCount > 0 ? `${item.annotationCount} 条批注` : "无批注"}
+                                    {item.searchCount > 0 ? ` · ${item.searchCount} 个匹配` : ""}
+                                  </span>
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        )}
+
+                        {pdfNavigatorMode === "bookmarks" && (
+                          <div className="pdf-bookmark-nav-list">
+                            <button
+                              className={currentPageBookmark ? "selected" : ""}
+                              onClick={togglePageBookmark}
+                              disabled={!activeFile}
+                              type="button"
+                            >
+                              <Bookmark size={14} />
+                              <strong>{currentPageBookmark ? `取消第 ${page} 页书签` : `收藏第 ${page} 页`}</strong>
+                              <span>{currentPageBookmark ? "已收藏" : "点击添加"}</span>
+                            </button>
+                            {pdfBookmarks.length === 0 ? (
+                              <p className="pdf-nav-empty">当前 PDF 还没有手动书签。</p>
+                            ) : (
+                              pdfBookmarks.map((bookmark) => (
+                                <button
+                                  className={bookmark.page === page ? "selected" : ""}
+                                  key={bookmark.id}
+                                  onClick={() => {
+                                    navigateToPage(bookmark.page, { recordHistory: true });
+                                    setNavMenuOpen(false);
+                                  }}
+                                  type="button"
+                                >
+                                  <Bookmark size={14} />
+                                  <strong>{bookmark.label}</strong>
+                                  <span>{formatBookmarkTime(bookmark.createdAt)}</span>
+                                  <span
+                                    className="pdf-bookmark-delete"
+                                    role="button"
+                                    tabIndex={0}
+                                    title="删除书签"
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      deleteBookmark(bookmark.id);
+                                    }}
+                                    onKeyDown={(event) => {
+                                      if (event.key === "Enter" || event.key === " ") {
+                                        event.preventDefault();
+                                        event.stopPropagation();
+                                        deleteBookmark(bookmark.id);
+                                      }
+                                    }}
+                                  >
+                                    <Trash2 size={13} />
+                                  </span>
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
                   )}
                 </div>
-              )}
-            </div>
 
-            {/* Layout Toggles */}
-            <span className="toolbar-divider"></span>
-
-            <button className={`toolbar-btn-compact ${readerFocusMode ? "selected" : ""}`} onClick={() => setReaderFocusMode((v) => !v)} type="button" title="切换专注模式">
-              {readerFocusMode ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-              <span>{readerFocusMode ? "常规" : "专注"}</span>
-            </button>
-
-            {assistantCollapsed && (
-              <button className="toolbar-btn-compact" onClick={() => setAssistantCollapsed(false)} type="button" title="打开助手">
-                <PanelRight size={15} />
-                <span>助手</span>
-              </button>
-            )}
-
-          </div>
-        </div>
-
-        <EmbedPdfStage
-          fileUrl={fileUrl}
-          fileName={activeFile?.original_name}
-          isRemote={activeFileIsRemote}
-          readerTheme={readerTheme}
-          annotations={activeFileAnnotations}
-          working={working}
-          translationWorking={translationWorking}
-          annotationWorking={annotationWorking}
-          onRetry={() => setPdfRenderKey((value) => value + 1)}
-          onParse={() => {
-            parseCurrentPaper().catch((err) => setMessage(err instanceof Error ? err.message : String(err)));
-          }}
-          onAttachPdf={() => attachFileInput.current?.click()}
-          onDownloadRemote={() => {
-            downloadMendeleyFileForCurrentPaper().catch((err) => setMessage(err instanceof Error ? err.message : String(err)));
-          }}
-          onTranslateSelection={(text) => void doTranslateSelection(text)}
-          onSaveSelectionAnnotation={saveSelectionAnnotation}
-          onTranslateAndSave={doTranslateAndSave}
-          onQuickUpdateAnnotationColor={quickUpdateAnnotationColor}
-          onEditAnnotation={beginEditAnnotation}
-          onDeleteAnnotation={(annotation) => void deleteAnnotation(annotation)}
-          onJumpToReference={jumpToReference}
-          onMessage={setMessage}
-        />
-      </section>
-
-	      <aside className="assistant-pane" data-tour-id="reader-assistant">
-        <div className="assistant-header">
-          <div>
-            <PanelRight size={17} />
-            <span>论文详情</span>
-          </div>
-          <div className="assistant-header-actions">
-            <small>{readerStatusText}</small>
-            {onAskAgent && (
-              <button
-                className="icon-button"
-                type="button"
-                onClick={() =>
-                  onAskAgent({
-                    paperId: paper.id,
-                    paperTitle: paper.title || `论文 #${paper.id}`,
-                    fileId: activeFile?.id ?? null,
-                    pageNumber: page,
-                    selectedText: selectedText.trim() || undefined
-                  })
-                }
-                title="打开全局 AI 助手（Cmd/Ctrl + J）"
-              >
-                <Sparkles size={15} />
-              </button>
-            )}
-            <button className="icon-button collapse-button" onClick={() => setAssistantCollapsed(true)} title="收起论文详情">
-              <ChevronRight size={17} />
-            </button>
-          </div>
-        </div>
-	        <div className="assistant-tabs assistant-tabs-compact" role="tablist" aria-label="论文面板切换" data-tour-id="reader-assistant-tabs">
-          <button className={assistantView === "metadata" ? "selected" : ""} onClick={() => setAssistantView("metadata")} type="button">
-            <FileText size={15} />
-            文献信息
-          </button>
-          <button className={assistantView === "annotations" ? "selected" : ""} onClick={() => setAssistantView("annotations")} type="button">
-            <Highlighter size={15} />
-            批注与笔记
-            {(paper.annotations ?? []).length > 0 && <span>{paperAnnotationCount(paper)}</span>}
-          </button>
-        </div>
-
-        {(translationWorking || translation) && (
-          <div className="quick-translation-card" data-testid="quick-translation-card">
-            <div className="quick-translation-header">
-              <strong>
-                {translationWorking ? <Loader2 size={13} className="spin" /> : <Wand2 size={13} />}
-                {translationWorking ? "正在翻译划词..." : "划词译文"}
-              </strong>
-              <div className="quick-translation-actions">
-                {selectedText.trim() && (
-                  <button
-                    type="button"
-                    onClick={() => void saveSelectionAnnotation({ text: selectedText, translation })}
-                    disabled={annotationWorking || translationWorking}
-                  >
-                    存为批注
-                  </button>
-                )}
-                {onAskAgent && selectedText.trim() && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onAskAgent({
-                        paperId: paper.id,
-                        paperTitle: paper.title || `论文 #${paper.id}`,
-                        fileId: activeFile?.id ?? null,
-                        pageNumber: page,
-                        selectedText: selectedText.trim()
-                      })
-                    }
-                  >
-                    问 AI 助手
-                  </button>
-                )}
-                <button type="button" className="icon-button" onClick={() => setTranslation("")} aria-label="关闭译文卡片">
-                  <X size={13} />
+                <button
+                  type="button"
+                  className="lg-toolbar-pill"
+                  onClick={openNewAnnotationFlow}
+                  title="新建批注或笔记"
+                >
+                  <Plus size={13} />
+                  <span>新建批注</span>
                 </button>
               </div>
-            </div>
-            {selectedText.trim() && <p className="quick-translation-source">{selectedText.trim().slice(0, 220)}</p>}
-            <div className="quick-translation-body">
-              {translation ? <MarkdownContent content={translation} /> : "正在等待译文返回..."}
-            </div>
-          </div>
-        )}
 
-        <div className="assistant-workspace">
-          <div className="assistant-subnav-container">
-              {assistantView === "metadata" && (
-	                <section className="panel metadata-panel" data-tour-id="reader-metadata">
-              <h2>论文信息</h2>
-              <label>
-                标题
-                <input value={metaDraft.title} onChange={(event) => setMetaDraft({ ...metaDraft, title: event.target.value })} />
-              </label>
-              <label>
-                作者
-                <textarea
-                  className="authors-editor"
-                  value={metaDraft.authorsText}
-                  onChange={(event) => setMetaDraft({ ...metaDraft, authorsText: event.target.value })}
-                  placeholder="每行一个作者"
-                />
-              </label>
-              <div className="metadata-grid">
-                <label>
-                  年份
-                  <input value={metaDraft.year} onChange={(event) => setMetaDraft({ ...metaDraft, year: event.target.value })} />
-                </label>
-                <label>
-                  阅读状态
-                  <select value={metaDraft.readStatus} onChange={(event) => setMetaDraft({ ...metaDraft, readStatus: event.target.value })}>
-                    {READ_STATUS_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
+              {/* Center: Page stepper, zoom, layout, and annotation interaction tools */}
+              <div className="pdf-toolbar-group pdf-toolbar-center">
+                <button
+                  onClick={previousPage}
+                  disabled={page <= 1}
+                  title="上一页"
+                  type="button"
+                  className="toolbar-icon-btn"
+                  aria-label="上一页"
+                >
+                  <ChevronLeft size={15} />
+                </button>
+                <span className="page-indicator">
+                  <input
+                    aria-label="当前页码"
+                    inputMode="numeric"
+                    value={pageInput}
+                    onChange={(event) => setPageInput(event.target.value.replace(/[^\d]/g, ""))}
+                    onBlur={jumpToTypedPage}
+                    onKeyDown={(event) => { if (event.key === "Enter") jumpToTypedPage(); }}
+                    className="page-input"
+                  />
+                  <span className="page-total">/ {totalPageDisplay}</span>
+                </span>
+                <button
+                  onClick={nextPage}
+                  disabled={page >= (pages || activeFile?.page_count || 1)}
+                  title="下一页"
+                  type="button"
+                  className="toolbar-icon-btn"
+                  aria-label="下一页"
+                >
+                  <ChevronRight size={15} />
+                </button>
+                {pdfSessionState.canJumpBack && pdfSessionState.jumpBackPage !== null && (
+                  <button
+                    onClick={() => pdfActionsRef.current.jumpBack()}
+                    title={`返回跳转前的第 ${pdfSessionState.jumpBackPage} 页`}
+                    type="button"
+                    className="lg-toolbar-pill epdf-toolbar-jumpback"
+                  >
+                    <ArrowLeft size={13} />
+                    <span>返回 p.{pdfSessionState.jumpBackPage}</span>
+                  </button>
+                )}
+
+                <span className="toolbar-divider" aria-hidden="true" />
+
+                <button
+                  type="button"
+                  className="toolbar-icon-btn"
+                  onClick={() => stepPdfZoom(-1)}
+                  title="缩小 (Cmd/Ctrl + -)"
+                  aria-label="缩小"
+                >
+                  <ZoomOut size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="toolbar-icon-btn"
+                  onClick={() => stepPdfZoom(1)}
+                  title="放大 (Cmd/Ctrl + +)"
+                  aria-label="放大"
+                >
+                  <ZoomIn size={15} />
+                </button>
+                <label className="lg-zoom-select" title={`缩放比例 (当前: ${zoomLabel})`}>
+                  <select
+                    aria-label="PDF 缩放比例"
+                    value={
+                      viewMode === "auto" || viewMode === "fit-width" || viewMode === "fit-page"
+                        ? viewMode
+                        : String(scale)
+                    }
+                    onChange={(event) => applyPdfZoomOption(event.target.value)}
+                  >
+                    <option value="auto">自适应</option>
+                    <option value="fit-width">适合页宽</option>
+                    <option value="fit-page">适合整页</option>
+                    <option value="0.75">75%</option>
+                    <option value="1">100%</option>
+                    <option value="1.25">125%</option>
+                    <option value="1.5">150%</option>
+                    <option value="2">200%</option>
+                    {viewMode === "custom" && !["0.75", "1", "1.25", "1.5", "2"].includes(String(scale)) && (
+                      <option value={String(scale)}>{zoomLabel}</option>
+                    )}
                   </select>
                 </label>
-              </div>
-              <label>
-                期刊 / 会议
-                <input value={metaDraft.venue} onChange={(event) => setMetaDraft({ ...metaDraft, venue: event.target.value })} />
-              </label>
-              <div className="metadata-grid">
-                <label>
-                  DOI
-                  <input value={metaDraft.doi} onChange={(event) => setMetaDraft({ ...metaDraft, doi: event.target.value })} />
-                </label>
-                <label>
-                  arXiv
-                  <input value={metaDraft.arxivId} onChange={(event) => setMetaDraft({ ...metaDraft, arxivId: event.target.value })} />
-                </label>
-              </div>
-              <label>
-                摘要
-                <textarea
-                  className="abstract-editor"
-                  value={metaDraft.abstract}
-                  onChange={(event) => setMetaDraft({ ...metaDraft, abstract: event.target.value })}
-                />
-              </label>
-              <div className="metadata-grid">
-                <label>
-                  标签
-                  <textarea
-                    className="taxonomy-editor"
-                    value={metaDraft.tagsText}
-                    onChange={(event) => setMetaDraft({ ...metaDraft, tagsText: event.target.value })}
-                    placeholder="每行一个标签"
-                  />
-                </label>
-                <label>
-                  集合
-                  <textarea
-                    className="taxonomy-editor"
-                    value={metaDraft.collectionsText}
-                    onChange={(event) => setMetaDraft({ ...metaDraft, collectionsText: event.target.value })}
-                    placeholder="每行一个集合"
-                  />
-                </label>
-              </div>
-              <div className="metadata-actions">
-                <button onClick={previewMetadataCandidate} disabled={working || (!metaDraft.doi.trim() && !metaDraft.arxivId.trim() && !metaDraft.title.trim())} title="查看 DOI、arXiv 或标题匹配到的候选元数据">
-                  {working ? <Loader2 className="spin" size={15} /> : <Search size={15} />}
-                  预览候选
+
+                <button
+                  type="button"
+                  className={`toolbar-icon-btn ${spreadMode !== "none" ? "active" : ""}`}
+                  onClick={() => setSpreadMode((prev) => (prev === "none" ? "odd" : "none"))}
+                  title={spreadMode === "none" ? "切换双页阅读" : "切换单列视图"}
+                  aria-label="单双页切换"
+                >
+                  <Columns2 size={15} />
                 </button>
-                <button onClick={enrichMetadata} disabled={working || (!metaDraft.doi.trim() && !metaDraft.arxivId.trim() && !metaDraft.title.trim())} title="根据 DOI、arXiv 或标题补全空字段">
-                  {working ? <Loader2 className="spin" size={15} /> : <Sparkles size={15} />}
-                  补全元数据
-                </button>
-                <button onClick={inferTitleFromPdf} disabled={working || files.length === 0} title="从当前文献关联的 PDF 元数据或首页正文识别论文标题">
-                  {working ? <Loader2 className="spin" size={15} /> : <FileCheck2 size={15} />}
-                  从 PDF 识别标题
-                </button>
-                <button className="primary-action" onClick={saveMetadata} disabled={working}>
-                  <Save size={15} />
-                  保存论文信息
-                </button>
-              </div>
-              {metadataCandidate && (
-                <div className="metadata-candidate">
-                  <div className="metadata-candidate-heading">
-                    <strong>
-                      候选来源：{metadataSourceLabel(String(metadataCandidate.candidate.source || "auto"))} · {metadataMatchedByLabel(String(metadataCandidate.candidate.matchedBy || ""))}
-                    </strong>
-                    {typeof metadataCandidate.candidate.confidence === "number" && <span>可信度 {Math.round(Number(metadataCandidate.candidate.confidence) * 100)}%</span>}
-                  </div>
-                  <div className="metadata-candidate-list">
-                    {metadataCandidate.diff.slice(0, 7).map((item) => (
-                      <div className={item.wouldApply ? "will-apply" : ""} key={item.field}>
-                        <span>{metadataFieldLabel(item.field)}</span>
-                        <p>{metadataValuePreview(item.candidate)}</p>
-                        <small>{item.wouldApply ? "将填入空字段" : item.changed ? "已有内容，默认不覆盖" : "内容一致"}</small>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="metadata-candidate-actions">
-                    <button onClick={() => applyMetadataEnrichment(false)} disabled={working}>
-                      <Sparkles size={14} />
-                      填空字段
-                    </button>
-                    <button className="danger-outline-button" onClick={() => applyMetadataEnrichment(true)} disabled={working}>
-                      覆盖应用
-                    </button>
-                  </div>
+
+                <div className="toolbar-dropdown-container">
+                  <button
+                    className={`toolbar-icon-btn ${viewMenuOpen ? "active" : ""}`}
+                    onClick={() => {
+                      setNavMenuOpen(false);
+                      setParseMenuOpen(false);
+                      setSearchResultsOpen(false);
+                      setViewMenuOpen((open) => !open);
+                    }}
+                    type="button"
+                    title={`纸张主题与排版选项 (${zoomLabel})`}
+                    aria-label="视图与纸张主题"
+                  >
+                    <Palette size={15} />
+                  </button>
+                  {viewMenuOpen && (
+                    <div className="toolbar-dropdown-menu">
+                      <div className="dropdown-section-title">缩放比例</div>
+                      <button className={viewMode === "auto" ? "selected" : ""} onClick={() => { setViewMenuOpen(false); applyPdfZoomOption("auto"); }} type="button">自适应大小</button>
+                      <button className={viewMode === "fit-width" ? "selected" : ""} onClick={() => { setViewMenuOpen(false); applyPdfZoomOption("fit-width"); }} type="button">适合页宽</button>
+                      <button className={viewMode === "fit-page" ? "selected" : ""} onClick={() => { setViewMenuOpen(false); applyPdfZoomOption("fit-page"); }} type="button">适合整页</button>
+                      <button className={viewMode === "custom" && Math.abs(scale - 1) < 0.05 ? "selected" : ""} onClick={() => { setViewMenuOpen(false); applyPdfZoomOption("1"); }} type="button">100% 原始大小</button>
+                      <button className={viewMode === "custom" && Math.abs(scale - 1.25) < 0.05 ? "selected" : ""} onClick={() => { setViewMenuOpen(false); applyPdfZoomOption("1.25"); }} type="button">125% 舒适阅读</button>
+                      <button className={viewMode === "custom" && Math.abs(scale - 1.5) < 0.05 ? "selected" : ""} onClick={() => { setViewMenuOpen(false); applyPdfZoomOption("1.5"); }} type="button">150% 放大</button>
+                      <div className="dropdown-divider" />
+                      <div className="dropdown-section-title">页面与旋转</div>
+                      <button onClick={() => { setViewMenuOpen(false); setPageLayout((v) => v === "single" ? "continuous" : "single"); }} type="button">
+                        切换为 {pageLayout === "continuous" ? "单页翻页" : "连续滚动"}
+                      </button>
+                      <button className={spreadMode === "none" ? "selected" : ""} onClick={() => { setViewMenuOpen(false); setSpreadMode("none"); }} type="button">单列视图</button>
+                      <button className={spreadMode === "odd" ? "selected" : ""} onClick={() => { setViewMenuOpen(false); setSpreadMode("odd"); }} type="button">双页阅读（封面独立）</button>
+                      <button className={spreadMode === "even" ? "selected" : ""} onClick={() => { setViewMenuOpen(false); setSpreadMode("even"); }} type="button">双页并排</button>
+                      <button onClick={() => { setViewMenuOpen(false); rotatePdfClockwise(); }} type="button">
+                        顺时针旋转 (当前 {pdfRotation}°)
+                      </button>
+                      <div className="dropdown-divider" />
+                      <div className="dropdown-section-title">纸张色调</div>
+                      <button className={readerTheme === "light" ? "selected" : ""} onClick={() => { setViewMenuOpen(false); setReaderTheme("light"); }} type="button">纯净白底</button>
+                      <button className={readerTheme === "warm" ? "selected" : ""} onClick={() => { setViewMenuOpen(false); setReaderTheme("warm"); }} type="button">护眼米黄</button>
+                      <button className={readerTheme === "dark" ? "selected" : ""} onClick={() => { setViewMenuOpen(false); setReaderTheme("dark"); }} type="button">深色夜间</button>
+                    </div>
+                  )}
                 </div>
-              )}
-            </section>
-              )}
-              {assistantView === "annotations" && (
-	                <section className="panel annotations" data-tour-id="reader-annotations">
-              <h2>批注</h2>
-              <p className="annotation-tip">本地编辑不会写回 Zotero/Mendeley；外部库重新同步时，导入批注可能按外部数据刷新。</p>
-              {(paper.annotations ?? []).length === 0 && <p className="annotation-empty">还没有批注。</p>}
-              {(paper.annotations ?? []).map((annotation) => {
-                const draft = editingAnnotationId === annotation.id ? annotationDraft : null;
-                return (
-                  <div key={annotation.id} className={`annotation-card ${draft ? "editing" : ""}`}>
-                    {draft ? (
-                      <div className="annotation-edit-form">
-                        <div className="annotation-edit-grid">
-                          <label>
-                            页码
-                            <input
-                              type="number"
-                              min="1"
-                              value={draft.pageNumber}
-                              onChange={(event) => setAnnotationDraft({ ...draft, pageNumber: event.target.value })}
-                            />
-                          </label>
-                          <label>
-                            颜色
-                            <input
-                              type="color"
-                              value={draft.color}
-                              onChange={(event) => setAnnotationDraft({ ...draft, color: event.target.value })}
-                            />
-                          </label>
-                        </div>
-                        <label>
-                          原文
-                          <textarea
-                            value={draft.text}
-                            onChange={(event) => setAnnotationDraft({ ...draft, text: event.target.value })}
-                          />
-                        </label>
-                        <label>
-                          翻译
-                          <textarea
-                            value={draft.translation}
-                            onChange={(event) => setAnnotationDraft({ ...draft, translation: event.target.value })}
-                          />
-                        </label>
-                        <label>
-                          笔记
-                          <textarea
-                            value={draft.note}
-                            onChange={(event) => setAnnotationDraft({ ...draft, note: event.target.value })}
-                          />
-                        </label>
-                        <div className="annotation-actions">
-                          <button onClick={saveEditedAnnotation} disabled={annotationWorking}>
-                            <Save size={14} />
-                            保存
-                          </button>
-                          <button onClick={cancelEditAnnotation} disabled={annotationWorking}>
-                            <X size={14} />
-                            取消
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
+
+                <span className="toolbar-divider" aria-hidden="true" />
+
+                <div className="toolbar-segmented-tools" role="group" aria-label="阅读与批注工具">
+                  <button
+                    type="button"
+                    className={`toolbar-icon-btn ${pdfSessionState.activeTool === "pointer" ? "active" : ""}`}
+                    onClick={() => pdfActionsRef.current.setActiveTool("pointer")}
+                    title="选择文本与批注"
+                    aria-label="选择工具"
+                  >
+                    <MousePointer2 size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`toolbar-icon-btn ${pdfSessionState.activeTool === "pan" ? "active" : ""}`}
+                    onClick={() => pdfActionsRef.current.setActiveTool("pan")}
+                    title="抓手拖拽页面"
+                    aria-label="抓手工具"
+                  >
+                    <Hand size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`toolbar-icon-btn ${pdfSessionState.activeTool === "snapshot" ? "active" : ""}`}
+                    onClick={() => pdfActionsRef.current.setActiveTool("snapshot")}
+                    title="框选图表/公式截图标注"
+                    aria-label="框选区域工具"
+                  >
+                    <Camera size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`toolbar-icon-btn ${currentPageBookmark ? "active" : ""}`}
+                    onClick={togglePageBookmark}
+                    disabled={!activeFile}
+                    title={currentPageBookmark ? `取消第 ${page} 页书签` : `收藏第 ${page} 页`}
+                    aria-label="书签当前页"
+                  >
+                    <Bookmark size={14} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Right: Inline Logically Search Box, Read Status, File Actions, Focus, Inspector Toggle */}
+              <div className="pdf-toolbar-group pdf-toolbar-right-actions">
+                <div className="toolbar-search-container">
+                  <div className={`lg-toolbar-search${pdfSearchQuery.trim() ? " has-query" : ""}`}>
+                    <Search size={13} />
+                    <input
+                      ref={pdfSearchInputRef}
+                      value={pdfSearchQuery}
+                      onFocus={() => {
+                        if (pdfSearchQuery.trim()) {
+                          setSearchResultsOpen(true);
+                        }
+                      }}
+                      onChange={(event) => {
+                        const val = event.target.value;
+                        setPdfSearchQuery(val);
+                        setPdfSearchIndex(0);
+                        setSearchResultsOpen(Boolean(val.trim()));
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          jumpToPdfSearchMatch(activePdfSearchIndex + (event.shiftKey ? -1 : 1));
+                        } else if (event.key === "Escape") {
+                          setSearchResultsOpen(false);
+                        }
+                      }}
+                      placeholder="搜索正文..."
+                      aria-label="搜索 PDF 正文"
+                    />
+                    {pdfSearchQuery.trim() && (
                       <>
-                        <div className="annotation-card-header">
-                          <span>
-                            第 {annotationPageNumber(annotation) || "-"} 页 · {sourceLabel(annotation.source)}
-                          </span>
-                          <div className="annotation-actions">
-                            <button onClick={() => jumpToAnnotation(annotation)} disabled={annotationWorking}>
-                              定位
-                            </button>
-                            <button onClick={() => beginEditAnnotation(annotation)} disabled={annotationWorking}>
-                              <Pencil size={14} />
-                              编辑
-                            </button>
-                            <button className="danger-button" onClick={() => deleteAnnotation(annotation)} disabled={annotationWorking}>
-                              <Trash2 size={14} />
-                              删除
-                            </button>
-                          </div>
-                        </div>
-                        <p>{annotation.text}</p>
-                        {annotation.translation && <em>{annotation.translation}</em>}
-                        {annotation.note && <strong>{annotation.note}</strong>}
+                        <span className="search-count-badge">
+                          {pdfSearchMatches.length ? `${activePdfSearchIndex + 1}/${pdfSearchMatches.length}` : "0"}
+                        </span>
+                        <button
+                          onClick={() => jumpToPdfSearchMatch(activePdfSearchIndex - 1)}
+                          disabled={pdfSearchMatches.length === 0}
+                          type="button"
+                          className="search-nav-btn"
+                          aria-label="上一处匹配"
+                        >
+                          <ChevronLeft size={12} />
+                        </button>
+                        <button
+                          onClick={() => jumpToPdfSearchMatch(activePdfSearchIndex + 1)}
+                          disabled={pdfSearchMatches.length === 0}
+                          type="button"
+                          className="search-nav-btn"
+                          aria-label="下一处匹配"
+                        >
+                          <ChevronRight size={12} />
+                        </button>
+                        <button
+                          onClick={() => {
+                            setPdfSearchQuery("");
+                            setSearchResultsOpen(false);
+                          }}
+                          type="button"
+                          className="search-close-btn"
+                          aria-label="清空正文搜索"
+                        >
+                          <X size={12} />
+                        </button>
                       </>
                     )}
                   </div>
-                );
-              })}
-            </section>
-              )}
-          </div>
+                  {searchResultsOpen && pdfSearchQuery.trim() && (
+                    <div className="lg-search-popover" role="region" aria-label="正文搜索结果">
+                      <div className="lg-search-popover-header">
+                        <span>正文匹配 ({pdfSearchMatches.length})</span>
+                        <button type="button" className="icon-button" onClick={() => setSearchResultsOpen(false)} aria-label="关闭搜索结果">
+                          <X size={13} />
+                        </button>
+                      </div>
+                      <div className="pdf-search-result-list">
+                        {pdfSearchMatches.length === 0 ? (
+                          <p className="pdf-nav-empty">
+                            {pdfSessionState.ready && pdfSessionState.searchStatus === "searching"
+                              ? "正在 PDF 正文中检索..."
+                              : pdfSessionState.ready || activeFile?.parsed_text
+                                ? "没有找到匹配片段。"
+                                : "正在等待 PDF 加载或尚未解析正文。"}
+                          </p>
+                        ) : (
+                          pdfSearchMatches.slice(0, 60).map((match, index) => (
+                            <button
+                              className={index === activePdfSearchIndex ? "selected" : ""}
+                              key={`${match.pageNumber}-${match.index}-${index}`}
+                              onClick={() => jumpToPdfSearchMatch(index)}
+                              type="button"
+                            >
+                              <strong>第 {match.pageNumber} 页 · 匹配 {index + 1}</strong>
+                              <span>{match.snippet}</span>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <label className="toolbar-pills-select" title="阅读状态">
+                  <select aria-label="阅读状态" value={paper.read_status} disabled={working} onChange={(event) => updateReadStatus(event.target.value)}>
+                    {READ_STATUS_OPTIONS.map((opt) => (
+                      <option value={opt.value} key={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="toolbar-dropdown-container">
+                  <button
+                    className={`toolbar-icon-btn ${parseMenuOpen ? "active" : ""}`}
+                    onClick={() => {
+                      setNavMenuOpen(false);
+                      setViewMenuOpen(false);
+                      setSearchResultsOpen(false);
+                      setParseMenuOpen((open) => !open);
+                    }}
+                    type="button"
+                    title="文件与解析"
+                    aria-label="更多文件操作"
+                  >
+                    <MoreHorizontal size={15} />
+                  </button>
+                  {parseMenuOpen && (
+                    <div className="toolbar-dropdown-menu" style={{ right: 0, left: "auto" }}>
+                      <div className="dropdown-section-title">解析与文件</div>
+                      <button onClick={() => { setParseMenuOpen(false); parseCurrentPaper().catch((err) => setMessage(err.message)); }} disabled={working || !activeFile || activeFileIsRemote} type="button">重新解析 PDF</button>
+                      {files.length > 1 && (
+                        <>
+                          <div className="dropdown-divider" />
+                          <div className="dropdown-section-title">切换 PDF 附件</div>
+                          {files.map((file, idx) => (
+                            <button
+                              key={file.id}
+                              className={file.id === activeFile?.id ? "selected" : ""}
+                              onClick={() => {
+                                setParseMenuOpen(false);
+                                setSelectedFileId(file.id);
+                              }}
+                              type="button"
+                            >
+                              {fileDisplayName(file, idx)}
+                            </button>
+                          ))}
+                        </>
+                      )}
+                      <div className="dropdown-divider" />
+                      <div className="dropdown-section-title">文件管理</div>
+                      {activeFileIsRemote && (
+                        <button onClick={() => { setParseMenuOpen(false); downloadMendeleyFileForCurrentPaper().catch((err) => setMessage(err.message)); }} disabled={working || activeFileDownloading} type="button">下载 Mendeley PDF</button>
+                      )}
+                      <button onClick={() => { setParseMenuOpen(false); attachFileInput.current?.click(); }} disabled={working} type="button">关联 PDF 文件</button>
+                      {paper.arxiv_id && files.length === 0 && (
+                        <button onClick={() => { setParseMenuOpen(false); downloadArxivPdfForCurrentPaper().catch((err) => setMessage(err.message)); }} disabled={working} type="button">下载 arXiv PDF</button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  className={`toolbar-icon-btn ${readerFocusMode ? "active" : ""}`}
+                  onClick={() => setReaderFocusMode((v) => !v)}
+                  type="button"
+                  title={readerFocusMode ? "退出专注阅读" : "专注阅读模式"}
+                  aria-label="专注阅读"
+                >
+                  {readerFocusMode ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                </button>
+
+                {assistantCollapsed && (
+                  <button
+                    className="toolbar-icon-btn"
+                    onClick={() => setAssistantCollapsed(false)}
+                    type="button"
+                    title="展开右侧信息与批注"
+                    aria-label="展开右侧面板"
+                  >
+                    <PanelRight size={15} />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <EmbedPdfStage
+              fileUrl={fileUrl}
+              fileName={activeFile?.original_name}
+              isRemote={activeFileIsRemote}
+              remoteDownloading={activeFileDownloading}
+              readerTheme={readerTheme}
+              annotations={activeFileAnnotations}
+              working={working}
+              translationWorking={translationWorking}
+              annotationWorking={annotationWorking}
+              onRetry={() => setPdfRenderKey((value) => value + 1)}
+              onParse={() => {
+                parseCurrentPaper().catch((err) => setMessage(err instanceof Error ? err.message : String(err)));
+              }}
+              onAttachPdf={() => attachFileInput.current?.click()}
+              onDownloadRemote={() => {
+                downloadMendeleyFileForCurrentPaper().catch((err) => setMessage(err instanceof Error ? err.message : String(err)));
+              }}
+              onTranslateSelection={(text) => void doTranslateSelection(text)}
+              onSaveSelectionAnnotation={saveSelectionAnnotation}
+              onTranslateAndSave={doTranslateAndSave}
+              onQuickUpdateAnnotationColor={quickUpdateAnnotationColor}
+              onEditAnnotation={beginEditAnnotation}
+              onDeleteAnnotation={(annotation) => void deleteAnnotation(annotation)}
+              onJumpToReference={jumpToReference}
+              onMessage={setMessage}
+            />
+          </section>
+
+          <aside className="assistant-pane" data-tour-id="reader-assistant">
+            <div className="lg-inspector-top">
+              <div className="assistant-tabs assistant-tabs-compact" role="tablist" aria-label="论文面板切换" data-tour-id="reader-assistant-tabs">
+                <button
+                  className={assistantView === "metadata" ? "selected" : ""}
+                  onClick={() => setAssistantView("metadata")}
+                  type="button"
+                >
+                  文献信息
+                </button>
+                <button
+                  className={assistantView === "annotations" ? "selected" : ""}
+                  onClick={() => setAssistantView("annotations")}
+                  type="button"
+                >
+                  批注与笔记
+                  {allAnnotationsCount > 0 && <span className="lg-tab-count">{allAnnotationsCount}</span>}
+                </button>
+              </div>
+              <div className="lg-inspector-top-actions">
+                {readerBusy && <small className="lg-busy-badge">{readerStatusText}</small>}
+                <button
+                  type="button"
+                  className="icon-button collapse-button"
+                  onClick={() => setAssistantCollapsed(true)}
+                  title="收起右侧面板"
+                  aria-label="收起右侧面板"
+                >
+                  <ChevronRight size={15} />
+                </button>
+              </div>
+            </div>
+
+            {(translationWorking || translation) && (
+              <div className="quick-translation-card" data-testid="quick-translation-card">
+                <div className="quick-translation-header">
+                  <strong>
+                    {translationWorking ? <Loader2 size={13} className="spin" /> : <Wand2 size={13} />}
+                    {translationWorking ? "正在翻译划词..." : "划词译文"}
+                  </strong>
+                  <div className="quick-translation-actions">
+                    {selectedText.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => void saveSelectionAnnotation({ text: selectedText, translation })}
+                        disabled={annotationWorking || translationWorking}
+                      >
+                        存为批注
+                      </button>
+                    )}
+                    {onAskAgent && selectedText.trim() && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onAskAgent({
+                            paperId: paper.id,
+                            paperTitle: paper.title || `论文 #${paper.id}`,
+                            fileId: activeFile?.id ?? null,
+                            pageNumber: page,
+                            selectedText: selectedText.trim()
+                          })
+                        }
+                      >
+                        Ask AI
+                      </button>
+                    )}
+                    <button type="button" className="icon-button" onClick={() => setTranslation("")} aria-label="关闭译文卡片">
+                      <X size={13} />
+                    </button>
+                  </div>
+                </div>
+                {selectedText.trim() && <p className="quick-translation-source">{selectedText.trim().slice(0, 220)}</p>}
+                <div className="quick-translation-body">
+                  {translation ? <MarkdownContent content={translation} /> : "正在等待译文返回..."}
+                </div>
+              </div>
+            )}
+
+            <div className="assistant-workspace">
+              <div className="assistant-subnav-container">
+                {assistantView === "metadata" && (
+                  <section className="panel metadata-panel" data-tour-id="reader-metadata">
+                    <label>
+                      标题
+                      <input value={metaDraft.title} onChange={(event) => setMetaDraft({ ...metaDraft, title: event.target.value })} />
+                    </label>
+                    <label>
+                      作者
+                      <textarea
+                        className="authors-editor"
+                        value={metaDraft.authorsText}
+                        onChange={(event) => setMetaDraft({ ...metaDraft, authorsText: event.target.value })}
+                        placeholder="每行一个作者"
+                      />
+                    </label>
+                    <div className="metadata-grid">
+                      <label>
+                        年份
+                        <input value={metaDraft.year} onChange={(event) => setMetaDraft({ ...metaDraft, year: event.target.value })} />
+                      </label>
+                      <label>
+                        阅读状态
+                        <select value={metaDraft.readStatus} onChange={(event) => setMetaDraft({ ...metaDraft, readStatus: event.target.value })}>
+                          {READ_STATUS_OPTIONS.map((option) => (
+                            <option key={option.value} value={option.value}>
+                              {option.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                    <label>
+                      期刊 / 会议
+                      <input value={metaDraft.venue} onChange={(event) => setMetaDraft({ ...metaDraft, venue: event.target.value })} />
+                    </label>
+                    <div className="metadata-grid">
+                      <label>
+                        DOI
+                        <input value={metaDraft.doi} onChange={(event) => setMetaDraft({ ...metaDraft, doi: event.target.value })} />
+                      </label>
+                      <label>
+                        arXiv
+                        <input value={metaDraft.arxivId} onChange={(event) => setMetaDraft({ ...metaDraft, arxivId: event.target.value })} />
+                      </label>
+                    </div>
+                    <label>
+                      摘要
+                      <textarea
+                        className="abstract-editor"
+                        value={metaDraft.abstract}
+                        onChange={(event) => setMetaDraft({ ...metaDraft, abstract: event.target.value })}
+                      />
+                    </label>
+                    <div className="metadata-grid">
+                      <label>
+                        标签
+                        <textarea
+                          className="taxonomy-editor"
+                          value={metaDraft.tagsText}
+                          onChange={(event) => setMetaDraft({ ...metaDraft, tagsText: event.target.value })}
+                          placeholder="每行一个标签"
+                        />
+                      </label>
+                      <label>
+                        集合
+                        <textarea
+                          className="taxonomy-editor"
+                          value={metaDraft.collectionsText}
+                          onChange={(event) => setMetaDraft({ ...metaDraft, collectionsText: event.target.value })}
+                          placeholder="每行一个集合"
+                        />
+                      </label>
+                    </div>
+                    <div className="metadata-actions">
+                      <button type="button" onClick={previewMetadataCandidate} disabled={working || (!metaDraft.doi.trim() && !metaDraft.arxivId.trim() && !metaDraft.title.trim())} title="查看 DOI、arXiv 或标题匹配到的候选元数据">
+                        {working ? <Loader2 className="spin" size={14} /> : <Search size={14} />}
+                        预览候选
+                      </button>
+                      <button type="button" onClick={enrichMetadata} disabled={working || (!metaDraft.doi.trim() && !metaDraft.arxivId.trim() && !metaDraft.title.trim())} title="根据 DOI、arXiv 或标题补全空字段">
+                        {working ? <Loader2 className="spin" size={14} /> : <Sparkles size={14} />}
+                        补全元数据
+                      </button>
+                      <button type="button" onClick={inferTitleFromPdf} disabled={working || files.length === 0} title="从当前文献关联的 PDF 元数据或首页正文识别论文标题">
+                        {working ? <Loader2 className="spin" size={14} /> : <FileCheck2 size={14} />}
+                        识别标题
+                      </button>
+                      <button type="button" className="primary-action metadata-save-btn" onClick={saveMetadata} disabled={working}>
+                        <Save size={14} />
+                        保存论文信息
+                      </button>
+                    </div>
+                    {metadataCandidate && (
+                      <div className="metadata-candidate">
+                        <div className="metadata-candidate-heading">
+                          <strong>
+                            候选来源：{metadataSourceLabel(String(metadataCandidate.candidate.source || "auto"))} · {metadataMatchedByLabel(String(metadataCandidate.candidate.matchedBy || ""))}
+                          </strong>
+                          {typeof metadataCandidate.candidate.confidence === "number" && <span>可信度 {Math.round(Number(metadataCandidate.candidate.confidence) * 100)}%</span>}
+                        </div>
+                        <div className="metadata-candidate-list">
+                          {metadataCandidate.diff.slice(0, 7).map((item) => (
+                            <div className={item.wouldApply ? "will-apply" : ""} key={item.field}>
+                              <span>{metadataFieldLabel(item.field)}</span>
+                              <p>{metadataValuePreview(item.candidate)}</p>
+                              <small>{item.wouldApply ? "将填入空字段" : item.changed ? "已有内容，默认不覆盖" : "内容一致"}</small>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="metadata-candidate-actions">
+                          <button type="button" onClick={() => applyMetadataEnrichment(false)} disabled={working}>
+                            <Sparkles size={14} />
+                            填空字段
+                          </button>
+                          <button type="button" className="danger-outline-button" onClick={() => applyMetadataEnrichment(true)} disabled={working}>
+                            覆盖应用
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {assistantView === "annotations" && (
+                  <section className="panel annotations lg-notes-panel" data-tour-id="reader-annotations">
+                    <div className="lg-notes-controls">
+                      <div className="lg-notes-search-row">
+                        <label className="lg-notes-search-box">
+                          <Search size={13} />
+                          <input
+                            value={annotationSearchQuery}
+                            onChange={(event) => setAnnotationSearchQuery(event.target.value)}
+                            placeholder="搜索批注与笔记..."
+                            aria-label="搜索批注与笔记"
+                          />
+                          {annotationSearchQuery && (
+                            <button
+                              type="button"
+                              className="lg-clear-input-btn"
+                              onClick={() => setAnnotationSearchQuery("")}
+                              aria-label="清空批注搜索"
+                            >
+                              <X size={12} />
+                            </button>
+                          )}
+                        </label>
+                        <button
+                          type="button"
+                          className="lg-notes-export-btn"
+                          onClick={exportAnnotationsMarkdown}
+                          disabled={filteredAnnotations.length === 0}
+                          title="导出批注为 Markdown"
+                          aria-label="导出批注"
+                        >
+                          <Download size={14} />
+                        </button>
+                      </div>
+
+                      <div className="lg-color-filter-row" role="group" aria-label="按颜色筛选批注">
+                        <span className="lg-color-filter-label">按颜色筛选：</span>
+                        <div className="lg-color-dots">
+                          {annotationFilterColors.map((color) => {
+                            const active = annotationColorFilter?.toLowerCase() === color.toLowerCase();
+                            return (
+                              <button
+                                key={color}
+                                type="button"
+                                className={`lg-color-dot${active ? " active" : ""}`}
+                                style={{ backgroundColor: color }}
+                                title={active ? "点击取消颜色筛选" : `筛选颜色 ${color}`}
+                                aria-pressed={active}
+                                onClick={() =>
+                                  setAnnotationColorFilter((prev) =>
+                                    prev?.toLowerCase() === color.toLowerCase() ? null : color
+                                  )
+                                }
+                              />
+                            );
+                          })}
+                          {(annotationColorFilter || annotationSearchQuery.trim()) && (
+                            <button
+                              type="button"
+                              className="lg-filter-reset"
+                              onClick={() => {
+                                setAnnotationColorFilter(null);
+                                setAnnotationSearchQuery("");
+                              }}
+                            >
+                              清除
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {allAnnotationsCount === 0 ? (
+                      <div className="lg-notes-empty">
+                        <FileText size={20} strokeWidth={1.6} />
+                        <strong>还没有批注或笔记</strong>
+                        <span>在 PDF 中划选文本即可高亮或翻译，也可以在下方记一条速记。</span>
+                      </div>
+                    ) : filteredAnnotations.length === 0 ? (
+                      <div className="lg-notes-empty">
+                        <Search size={18} strokeWidth={1.6} />
+                        <strong>没有匹配的批注</strong>
+                        <span>尝试更改搜索词或取消颜色筛选。</span>
+                      </div>
+                    ) : (
+                      <div className="lg-notes-list">
+                        {filteredAnnotations.map((annotation) => {
+                          const draft = editingAnnotationId === annotation.id ? annotationDraft : null;
+                          const badgeColor = annotation.color || "#fde047";
+                          return (
+                            <div key={annotation.id} className={`annotation-card lg-annotation-card ${draft ? "editing" : ""}`}>
+                              {draft ? (
+                                <div className="annotation-edit-form">
+                                  <div className="annotation-edit-grid">
+                                    <label>
+                                      页码
+                                      <input
+                                        type="number"
+                                        min="1"
+                                        value={draft.pageNumber}
+                                        onChange={(event) => setAnnotationDraft({ ...draft, pageNumber: event.target.value })}
+                                      />
+                                    </label>
+                                    <label>
+                                      颜色
+                                      <input
+                                        type="color"
+                                        value={draft.color}
+                                        onChange={(event) => setAnnotationDraft({ ...draft, color: event.target.value })}
+                                      />
+                                    </label>
+                                  </div>
+                                  <label>
+                                    原文
+                                    <textarea
+                                      value={draft.text}
+                                      onChange={(event) => setAnnotationDraft({ ...draft, text: event.target.value })}
+                                    />
+                                  </label>
+                                  <label>
+                                    翻译
+                                    <textarea
+                                      value={draft.translation}
+                                      onChange={(event) => setAnnotationDraft({ ...draft, translation: event.target.value })}
+                                    />
+                                  </label>
+                                  <label>
+                                    笔记
+                                    <textarea
+                                      value={draft.note}
+                                      onChange={(event) => setAnnotationDraft({ ...draft, note: event.target.value })}
+                                    />
+                                  </label>
+                                  <div className="annotation-actions">
+                                    <button type="button" className="primary-action" onClick={saveEditedAnnotation} disabled={annotationWorking}>
+                                      <Save size={13} />
+                                      保存
+                                    </button>
+                                    <button type="button" onClick={cancelEditAnnotation} disabled={annotationWorking}>
+                                      <X size={13} />
+                                      取消
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <>
+                                  <div className="annotation-card-header">
+                                    <span className="lg-annotation-meta">
+                                      <i className="lg-annotation-swatch" style={{ backgroundColor: badgeColor }} aria-hidden="true" />
+                                      <span>第 {annotationPageNumber(annotation) || "-"} 页 · {sourceLabel(annotation.source)}</span>
+                                    </span>
+                                    <div className="annotation-actions">
+                                      <button type="button" onClick={() => jumpToAnnotation(annotation)} disabled={annotationWorking} title="跳转到正文位置">
+                                        定位
+                                      </button>
+                                      <button type="button" onClick={() => beginEditAnnotation(annotation)} disabled={annotationWorking} title="编辑批注">
+                                        <Pencil size={12} />
+                                      </button>
+                                      <button type="button" className="danger-button" onClick={() => deleteAnnotation(annotation)} disabled={annotationWorking} title="删除批注">
+                                        <Trash2 size={12} />
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <p className="lg-annotation-quote">{annotation.text}</p>
+                                  {annotation.translation && <em className="lg-annotation-translation">{annotation.translation}</em>}
+                                  {annotation.note && <strong className="lg-annotation-note">{annotation.note}</strong>}
+                                </>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+                )}
+              </div>
+            </div>
+
+            {/* Bottom Quick Note & Ask AI Composer (Logically Notes footer) */}
+            {assistantView === "annotations" && (
+            <footer className="lg-inspector-composer">
+              <div className="lg-quick-note-box">
+                <textarea
+                  ref={quickNoteInputRef}
+                  rows={2}
+                  value={quickNoteText}
+                  onChange={(event) => setQuickNoteText(event.target.value)}
+                  onKeyDown={(event) => {
+                    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                      event.preventDefault();
+                      void saveQuickNote();
+                    }
+                  }}
+                  placeholder={selectedText.trim() ? `为选中文本记一条笔记（第 ${page} 页）...` : `记一条快速笔记（第 ${page} 页）...`}
+                  disabled={annotationWorking}
+                />
+                <div className="lg-quick-note-footer">
+                  <div className="lg-quick-note-left">
+                    <button
+                      type="button"
+                      className={`lg-ask-ai-pill${leftAiOpen ? " active" : ""}`}
+                      onClick={handleQuickAskAi}
+                      title="展开 AI 助手或直接发送问题"
+                    >
+                      <Sparkles size={12} />
+                      <span>Ask AI</span>
+                    </button>
+                    <div className="lg-quick-color-row" role="group" aria-label="快捷笔记高亮颜色">
+                      {ANNOTATION_COLORS.map((color) => (
+                        <button
+                          key={color}
+                          type="button"
+                          className={`lg-quick-color-dot${annotationColor.toLowerCase() === color.toLowerCase() ? " selected" : ""}`}
+                          style={{ backgroundColor: color }}
+                          onClick={() => setAnnotationColor(color)}
+                          title={`高亮颜色 ${color}`}
+                          aria-label={`选择颜色 ${color}`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="lg-quick-save-btn"
+                    onClick={() => void saveQuickNote()}
+                    disabled={annotationWorking || !quickNoteText.trim()}
+                    title="保存笔记 (Cmd/Ctrl + Enter)"
+                    aria-label="保存快速笔记"
+                  >
+                    <Send size={13} />
+                  </button>
+                </div>
+              </div>
+            </footer>
+            )}
+          </aside>
         </div>
-      </aside>
-    </div>
       </EmbedPdfSessionProvider>
-    {confirmDialog.dialog}
+      {confirmDialog.dialog}
     </>
   );
 }

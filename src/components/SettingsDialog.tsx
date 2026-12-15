@@ -98,7 +98,7 @@ export function SettingsDialog({
   const [knowledgeDataClearing, setKnowledgeDataClearing] = useState(false);
   const [activeSection, setActiveSection] = useState<SettingsSectionId>("basic");
   const [savedSnapshot, setSavedSnapshot] = useState("");
-  const sectionRefs = useRef<Record<SettingsSectionId, HTMLDivElement | null>>({
+  const sectionRefs = useRef<Record<SettingsSectionId, HTMLElement | null>>({
     basic: null,
     ai: null,
     templates: null
@@ -637,10 +637,16 @@ export function SettingsDialog({
             <h2>设置</h2>
             {isDirty && <span className="settings-dirty-indicator">未保存更改</span>}
           </div>
-          <button onClick={attemptClose}>关闭</button>
+          <button type="button" className="settings-close-btn" onClick={attemptClose}>
+            <X size={14} />
+            <span>关闭</span>
+          </button>
         </header>
         {loading ? (
-          <p className="settings-loading">正在加载设置</p>
+          <div className="settings-loading">
+            <Loader2 size={16} className="spin" />
+            <span>正在加载设置</span>
+          </div>
         ) : (
           <div className="settings-layout">
             <aside className="settings-sidebar" aria-label="设置分类">
@@ -660,657 +666,693 @@ export function SettingsDialog({
               ))}
             </aside>
             <div className="settings-content" ref={contentRef}>
-              <div className="settings-grid">
-		                <div className="settings-section settings-group-heading settings-category-heading wide-field" data-tour-id="settings-basic" ref={(element) => { sectionRefs.current.basic = element; }}>
-              <h3>文献库联动</h3>
-              <p>当前仅做只读同步，不写回 Zotero 或 Mendeley。</p>
-                </div>
-                <label className="wide-field">
-              Zotero 数据库或目录
-              <input value={zoteroPath} placeholder="%USERPROFILE%\\Zotero\\zotero.sqlite" onChange={(event) => setZoteroPath(event.target.value)} />
-                </label>
-                <div className="settings-actions wide-field">
-              <button onClick={checkZotero}>检测 Zotero</button>
-              <button onClick={importZoteroFromPath}>同步 Zotero</button>
-                </div>
-                {zoteroMessage && <p className="settings-note wide-field">{zoteroMessage}</p>}
-                <label className="wide-field">
-              Mendeley Reference Manager 数据目录
-              <input value={mendeleyPath} placeholder="%APPDATA%\\Mendeley Reference Manager" onChange={(event) => setMendeleyPath(event.target.value)} />
-                </label>
-                <div className="mendeley-oauth-guide wide-field">
-                  <div className="mendeley-oauth-guide-heading">
+              <div className="settings-cards-stack">
+                <section className="settings-card" data-tour-id="settings-basic" ref={(element) => { sectionRefs.current.basic = element; }}>
+                  <div className="settings-card-header">
                     <div>
-                      <h3>Mendeley 官方库 OAuth</h3>
-                      <p>用于同步 Mendeley 云端文献、文件和批注。按下面 3 步完成绑定，授权成功后本页会自动检测。</p>
+                      <h3>文献库联动</h3>
+                      <p>当前仅做只读同步，不写回 Zotero 或 Mendeley。</p>
                     </div>
-                    <button type="button" className="text-button" onClick={() => void openExternalUrl(MENDELEY_DEVELOPER_APPS_URL)}>
-                      <Link2 size={15} />
-                      打开开发者后台
-                    </button>
                   </div>
-                  <ol className="oauth-step-list">
-                    <li>
-                      <strong>注册应用</strong>
-                      <span>在 Mendeley 开发者后台新建应用，Redirect URI 填为下方回调地址（可点“复制”）。</span>
-                    </li>
-                    <li>
-                      <strong>填写凭据</strong>
-                      <span>把应用生成的 Client ID / Secret 填到下方并保存。{mendeleyHasClientId && mendeleyHasClientSecret ? "（✓ 已填写）" : "（待填写）"}</span>
-                    </li>
-                    <li>
-                      <strong>完成授权</strong>
-                      <span>点击“OAuth 连接”，在系统浏览器中登录并允许；本页会自动检测到连接完成，无需手动刷新。</span>
-                    </li>
-                  </ol>
-                  {mendeleyOAuth && (
-                    <div className={`mendeley-oauth-status ${mendeleyOAuth.connected ? "connected" : ""}`}>
-                      <span className="mendeley-oauth-status-dot" aria-hidden="true" />
-                      <span>
-                        {mendeleyOAuth.connected
-                          ? `已连接${mendeleyOAuth.expiresAt ? ` · 授权到期：${formatDateTime(mendeleyOAuth.expiresAt)}` : ""}`
-                          : mendeleyHasClientId && mendeleyHasClientSecret
-                            ? "凭据已配置，尚未完成授权（继续第 3 步）"
-                            : "尚未配置凭据（继续第 1、2 步）"}
-                      </span>
+                  <div className="settings-grid">
+                    <label className="wide-field">
+                      Zotero 数据库或目录
+                      <input value={zoteroPath} placeholder="%USERPROFILE%\\Zotero\\zotero.sqlite" onChange={(event) => setZoteroPath(event.target.value)} />
+                    </label>
+                    <div className="settings-actions wide-field">
+                      <button type="button" onClick={checkZotero}>检测 Zotero</button>
+                      <button type="button" onClick={importZoteroFromPath}>同步 Zotero</button>
                     </div>
-                  )}
-                  <label className="wide-field">
-                    Mendeley OAuth Client ID
-                    <input
-                      value={settings.mendeleyClientId ?? ""}
-                      placeholder={settings.mendeleyClientIdSet ? "已保存，留空则不修改" : "从 Mendeley 开发者后台复制 Client ID"}
-                      onChange={(event) => setSettings({ ...settings, mendeleyClientId: event.target.value })}
-                    />
-                  </label>
-                  <label className="wide-field">
-                    Mendeley OAuth Client Secret
-                    <input
-                      type="password"
-                      value={settings.mendeleyClientSecret ?? ""}
-                      placeholder={settings.mendeleyClientSecretSet ? "已保存，留空则不修改" : "从 Mendeley 开发者后台复制 Client Secret"}
-                      onChange={(event) => setSettings({ ...settings, mendeleyClientSecret: event.target.value })}
-                    />
-                  </label>
-                  <label className="wide-field">
-                    Mendeley OAuth Redirect URI
-                    <div className="copyable-input-row">
-                      <input
-                        value={mendeleyRedirectUri}
-                        onChange={(event) => setSettings({ ...settings, mendeleyRedirectUri: event.target.value })}
-                      />
-                      <button type="button" onClick={() => copyMendeleyText(mendeleyRedirectUri, "回调地址")}>
-                        <Copy size={15} />
-                        复制
-                      </button>
-                    </div>
-                  </label>
-                </div>
-                <div className="settings-actions wide-field">
-              <button onClick={checkMendeley}>检测 Mendeley</button>
-              <button onClick={importMendeleyLocal}>导入本地缓存</button>
-              <button onClick={connectMendeleyOAuth} disabled={mendeleyOAuthWaiting}>
-                {mendeleyOAuthWaiting ? <Loader2 className="spin" size={15} /> : <Link2 size={15} />}
-                {mendeleyOAuthWaiting ? "等待浏览器授权…" : "OAuth 连接"}
-              </button>
-              <button onClick={disconnectMendeleyOAuth} disabled={!mendeleyOAuth?.connected}>
-                断开
-              </button>
-              <button onClick={refreshMendeleyOAuthStatus}>
-                <RefreshCw size={15} />
-                刷新授权状态
-              </button>
-              <button onClick={syncMendeleyOfficial} disabled={!mendeleyOAuth?.connected}>
-                <CloudDownload size={15} />
-                同步官方库
-              </button>
-                </div>
-                {mendeleyOAuthWaiting && (
-                  <p className="settings-note wide-field">正在等待浏览器授权完成… 本页每 2.5 秒自动检测一次，最多等待约 3 分钟。</p>
-                )}
-                {mendeleyAuthorizationUrl && (
-                  <div className="oauth-link-panel wide-field">
-                    <div>
-                      <strong>授权链接已生成</strong>
-                      <span>如果系统浏览器没有自动打开 Mendeley 登录页，可以手动打开或复制这个链接。授权成功后本页会自动检测。</span>
-                    </div>
-                    <div className="oauth-link-actions">
-                      <button type="button" className="text-button" onClick={() => void openExternalUrl(mendeleyAuthorizationUrl)}>
-                        <Link2 size={15} />
-                        打开授权页
-                      </button>
-                      <button type="button" onClick={() => copyMendeleyText(mendeleyAuthorizationUrl, "授权链接")}>
-                        <Copy size={15} />
-                        复制授权链接
-                      </button>
-                    </div>
-                    <code>{mendeleyAuthorizationUrl}</code>
-                  </div>
-                )}
-                <label className="check-row wide-field">
-              <input type="checkbox" checked={downloadMendeleyFiles} onChange={(event) => setDownloadMendeleyFiles(event.target.checked)} />
-              同步官方库时同时下载 PDF 到本机应用目录
-                </label>
-                {mendeleyOAuth && (
-                  <p className="settings-note wide-field">
-                OAuth 状态：{mendeleyOAuth.connected ? "已连接" : "未连接"} · Client ID：{mendeleyOAuth.hasClientId ? "已配置" : "未配置"} · Secret：
-                {mendeleyOAuth.hasClientSecret ? "已配置" : "未配置"} · 回调：{mendeleyOAuth.redirectUri}
-                  </p>
-                )}
-                {mendeleyMessage && <p className="settings-note wide-field">{mendeleyMessage}</p>}
-                {syncDiagnostics && (
-                  <div className="settings-section wide-field sync-diagnostics-section">
-                <div className="sync-history-heading">
-                  <h3>同步诊断 / 验收结果</h3>
-                  <button type="button" className="icon-button" onClick={refreshSyncHistory} title="刷新同步诊断">
-                    <RefreshCw size={14} />
-                  </button>
-                </div>
-                <div className="diagnostic-summary">
-                  <span>数据目录：{syncDiagnostics.dataDir}</span>
-                  <span>
-                    本地库：{syncDiagnostics.libraryCounts.papers} 篇论文 · {syncDiagnostics.libraryCounts.files} 个文件 · {syncDiagnostics.libraryCounts.annotations} 条批注
-                  </span>
-                  {syncDiagnostics.fileHealth && (
-                    <span>
-                      文件健康：{syncDiagnostics.fileHealth.counts.papersWithAvailableFiles} 篇可阅读 · {syncDiagnostics.fileHealth.counts.papersWithoutFiles} 篇无 PDF ·{" "}
-                      {syncDiagnostics.fileHealth.counts.papersWithRemoteFiles} 篇云端未下载 ·{" "}
-                      {syncDiagnostics.fileHealth.counts.papersWithMissingFiles} 篇文件丢失
-                    </span>
-                  )}
-                  {syncDiagnostics.latestMendeleySync ? (
-                    <span>
-                      最近 Mendeley 云端同步：{formatDateTime(syncDiagnostics.latestMendeleySync.created_at)} · {syncStatusLabel(syncDiagnostics.latestMendeleySync.status)}
-                    </span>
-                  ) : (
-                    <span>最近 Mendeley 云端同步：暂无</span>
-                  )}
-                </div>
-                {syncDiagnostics.fileHealth && (
-                  <div className="diagnostic-health-metrics">
-                    <span>
-                      <strong>{syncDiagnostics.fileHealth.counts.papersWithAvailableFiles}</strong>
-                      可阅读
-                    </span>
-                    <span>
-                      <strong>{syncDiagnostics.fileHealth.counts.papersWithoutFiles}</strong>
-                      无 PDF
-                    </span>
-                    <span>
-                      <strong>{syncDiagnostics.fileHealth.counts.papersWithRemoteFiles}</strong>
-                      云端未下载
-                    </span>
-                    <span className={syncDiagnostics.fileHealth.counts.papersWithMissingFiles > 0 ? "danger" : ""}>
-                      <strong>{syncDiagnostics.fileHealth.counts.papersWithMissingFiles}</strong>
-                      文件丢失
-                    </span>
-                    <span>
-                      <strong>{syncDiagnostics.fileHealth.counts.totalPapers}</strong>
-                      全部文献
-                    </span>
-                  </div>
-                )}
-                {syncDiagnostics.fileHealth &&
-                  (syncDiagnostics.fileHealth.samples.withoutFiles.length > 0 ||
-                    syncDiagnostics.fileHealth.samples.remoteFiles.length > 0 ||
-                    syncDiagnostics.fileHealth.samples.missingFiles.length > 0) && (
-                    <div className="diagnostic-samples">
-                      {syncDiagnostics.fileHealth.samples.withoutFiles.length > 0 && (
+                    {zoteroMessage && <p className="settings-note wide-field">{zoteroMessage}</p>}
+                    <label className="wide-field">
+                      Mendeley Reference Manager 数据目录
+                      <input value={mendeleyPath} placeholder="%APPDATA%\\Mendeley Reference Manager" onChange={(event) => setMendeleyPath(event.target.value)} />
+                    </label>
+                    <div className="mendeley-oauth-guide wide-field">
+                      <div className="mendeley-oauth-guide-heading">
                         <div>
-                          <strong>无 PDF 样例</strong>
-                          <span>{syncDiagnostics.fileHealth.samples.withoutFiles.map((paper) => paper.title).join("；")}</span>
+                          <h4>Mendeley 官方库 OAuth</h4>
+                          <p>用于同步 Mendeley 云端文献、文件和批注。按下面 3 步完成绑定，授权成功后本页会自动检测。</p>
                         </div>
-                      )}
-                      {syncDiagnostics.fileHealth.samples.remoteFiles.length > 0 && (
-                        <div>
-                          <strong>云端未下载样例</strong>
-                          <span>{syncDiagnostics.fileHealth.samples.remoteFiles.map((paper) => paper.title).join("；")}</span>
-                        </div>
-                      )}
-                      {syncDiagnostics.fileHealth.samples.missingFiles.length > 0 && (
-                        <div>
-                          <strong>文件丢失样例</strong>
-                          <span>{syncDiagnostics.fileHealth.samples.missingFiles.map((paper) => paper.title).join("；")}</span>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                <div className="diagnostic-check-list">
-                  {syncDiagnostics.checks.map((check) => (
-                    <article className={`diagnostic-check ${diagnosticStatusClass(check.status)}`} key={check.key}>
-                      <div>
-                        <strong>{check.label}</strong>
-                        <span>{check.detail}</span>
+                        <button type="button" className="text-button" onClick={() => void openExternalUrl(MENDELEY_DEVELOPER_APPS_URL)}>
+                          <Link2 size={14} />
+                          打开开发者后台
+                        </button>
                       </div>
-                      <small>{diagnosticStatusLabel(check.status)}</small>
-                    </article>
-                  ))}
-                </div>
-                  </div>
-                )}
-                <div className="settings-section wide-field sync-history-section">
-              <div className="sync-history-heading">
-                <h3>最近同步记录</h3>
-                <button type="button" className="icon-button" onClick={refreshSyncHistory} title="刷新同步记录">
-                  <RefreshCw size={14} />
-                </button>
-              </div>
-              {syncHistory.length === 0 ? (
-                <p>还没有同步记录。完成一次 Zotero 或 Mendeley 同步后会显示在这里。</p>
-              ) : (
-                <div className="sync-history-list">
-                  {syncHistory.map((run) => (
-                    <article className="sync-history-item" key={run.id}>
-                      <div className="sync-history-main">
-                        <strong>
-                          {sourceLabel(run.source)} · {syncActionLabel(run.action)}
-                        </strong>
-                        <span>
-                          {formatDateTime(run.created_at)} · {syncStatusLabel(run.status)}
-                        </span>
-                      </div>
-                      <p>{syncHistorySummary(run)}</p>
-                      {run.message && <span className="sync-history-message">{run.message}</span>}
-                    </article>
-                  ))}
-                </div>
-              )}
-                </div>
-                <div className="settings-section settings-group-heading settings-subsection-heading wide-field" data-tour-id="settings-ui">
-	              <h3>界面偏好</h3>
-	              <p>调整工作台字体、字号、控件密度和整体色彩风格。保存后立即生效。</p>
-                  <button className="secondary-action settings-onboarding-replay" type="button" onClick={replayOnboardingFromSettings}>
-                    <Sparkles size={15} />
-                    重新播放新手指引
-                  </button>
-	                </div>
-                <div className="workspace-mode-settings wide-field">
-                  <div>
-                    <strong>工作模式</strong>
-                    <span>切换不会删除数据，基础阅读模式只会停止加载和维护知识库能力。</span>
-                  </div>
-                  <div className="workspace-mode-segmented" role="radiogroup" aria-label="工作模式">
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={(settings.workspaceMode ?? "knowledge") === "reading"}
-                      className={(settings.workspaceMode ?? "knowledge") === "reading" ? "selected" : ""}
-                      onClick={() => setSettings({ ...settings, workspaceMode: "reading" })}
-                    >
-                      基础阅读
-                      <small>发现、管理、阅读、批注、翻译、单篇问答、报告</small>
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={(settings.workspaceMode ?? "knowledge") === "knowledge"}
-                      className={(settings.workspaceMode ?? "knowledge") === "knowledge" ? "selected" : ""}
-                      onClick={() => setSettings({ ...settings, workspaceMode: "knowledge" })}
-                    >
-                      知识库研究
-                      <small>额外启用知识块、Embedding、跨文献检索和研究问答</small>
-                    </button>
-                  </div>
-                </div>
-                <div className="knowledge-data-settings wide-field">
-                  <div>
-                    <strong>知识库数据</strong>
-                    <span>基础模式会保留这些数据，切回知识库模式后可继续使用。</span>
-                  </div>
-                  <div className="knowledge-data-metrics">
-                    <span><strong>{knowledgeDataSummary?.chunks ?? 0}</strong>知识块</span>
-                    <span><strong>{knowledgeDataSummary?.vectors ?? 0}</strong>向量</span>
-                    <span><strong>{knowledgeDataSummary?.failedVectors ?? 0}</strong>失败向量</span>
-                    <span><strong>{knowledgeDataSummary?.coveredPapers ?? 0}</strong>覆盖论文</span>
-                  </div>
-                  <button className="text-button danger" type="button" disabled={knowledgeDataClearing || !knowledgeDataSummary?.chunks} onClick={() => void clearKnowledgeData()}>
-                    {knowledgeDataClearing ? <Loader2 size={14} className="spin" /> : <Trash2 size={14} />}
-                    清理知识库索引
-                  </button>
-                </div>
-                <label>
-              字体风格
-              <select value={settings.uiFontFamily ?? "system"} onChange={(event) => setSettings({ ...settings, uiFontFamily: event.target.value as Settings["uiFontFamily"] })}>
-                <option value="system">系统默认</option>
-                <option value="modern">现代无衬线</option>
-                <option value="reading">长文阅读</option>
-                <option value="serif">学术衬线</option>
-              </select>
-                </label>
-                <label>
-              界面字号
-              <select value={settings.uiFontScale ?? "normal"} onChange={(event) => setSettings({ ...settings, uiFontScale: event.target.value as Settings["uiFontScale"] })}>
-                <option value="xsmall">超小</option>
-                <option value="small">小号</option>
-                <option value="normal">标准</option>
-                <option value="medium">稍大</option>
-                <option value="large">偏大</option>
-                <option value="xlarge">大号</option>
-                <option value="xxlarge">特大</option>
-              </select>
-                </label>
-                <label>
-              控件密度
-              <select value={settings.uiDensity ?? "cozy"} onChange={(event) => setSettings({ ...settings, uiDensity: event.target.value as Settings["uiDensity"] })}>
-                <option value="compact">紧凑</option>
-                <option value="cozy">平衡</option>
-                <option value="comfortable">舒展</option>
-              </select>
-                </label>
-                <label>
-              色彩风格
-              <select value={settings.uiTheme ?? "jade"} onChange={(event) => setSettings({ ...settings, uiTheme: event.target.value as Settings["uiTheme"] })}>
-                <option value="jade">青玉绿</option>
-                <option value="graphite">石墨灰</option>
-                <option value="indigo">靛蓝</option>
-                <option value="warm">暖纸张</option>
-              </select>
-                </label>
-		                <div className="settings-section settings-group-heading settings-category-heading wide-field" data-tour-id="settings-ai" ref={(element) => { sectionRefs.current.ai = element; }}>
-              <h3>AI 服务与多模型路由</h3>
-                </div>
-                <MemoProviderHubPanel setMessage={setMessage} />
-                <label>
-              默认翻译语言
-              <input value={settings.defaultLanguage ?? ""} onChange={(event) => setSettings({ ...settings, defaultLanguage: event.target.value })} />
-                </label>
-		                {(settings.workspaceMode ?? "knowledge") === "knowledge" && <>
-		                <div className="settings-section settings-group-heading settings-subsection-heading wide-field" data-tour-id="settings-embedding">
-	              <h3>Embedding / 语义索引设置</h3>
-	              <p>用于语义检索和 RAG。点击“生成/更新”时会调用当前配置的服务生成向量；选择“本地服务”可离线生成轻量索引。</p>
-                </div>
-                <label>
-              Embedding 接口
-              <select
-                value={settings.embeddingProvider ?? "openai_compatible"}
-                onChange={(event) => setSettings({ ...settings, embeddingProvider: event.target.value as Settings["embeddingProvider"] })}
-              >
-                <option value="openai_compatible">OpenAI-compatible / API 中转</option>
-                <option value="ollama">Ollama</option>
-                <option value="local">本地轻量索引（离线）</option>
-                <option value="disabled">暂不启用</option>
-              </select>
-                </label>
-                <label>
-              Embedding Base URL
-              <input
-                value={settings.embeddingBaseUrl ?? ""}
-                placeholder="https://api.example.com/v1"
-                onChange={(event) => setSettings({ ...settings, embeddingBaseUrl: event.target.value })}
-              />
-                </label>
-                <label>
-              Embedding API key
-              <input
-                type="password"
-                placeholder={settings.embeddingApiKeySet ? "已保存，留空则不修改" : "API 中转或云模型需要时填写"}
-                value={settings.embeddingApiKey ?? ""}
-                onChange={(event) => setSettings({ ...settings, embeddingApiKey: event.target.value })}
-              />
-                </label>
-                <label>
-              Embedding 模型
-              <input
-                value={settings.embeddingModel ?? ""}
-                placeholder="qwen3-embedding:0.6b / bge-m3 / text-embedding-3-small"
-                onChange={(event) => setSettings({ ...settings, embeddingModel: event.target.value })}
-              />
-                </label>
-                <label>
-              向量维度
-              <input
-                type="number"
-                min={1}
-                max={100000}
-                value={settings.embeddingDimension ?? 1536}
-                onChange={(event) => setSettings({ ...settings, embeddingDimension: Number(event.target.value) || 1536 })}
-              />
-                </label>
-                <label>
-              Embedding 路径
-              <input
-                value={settings.embeddingPath ?? "/embeddings"}
-                placeholder="/embeddings"
-                onChange={(event) => setSettings({ ...settings, embeddingPath: event.target.value })}
-              />
-            </label>
-            <label>
-              批处理数量
-              <input
-                type="number"
-                min={1}
-                max={256}
-                value={settings.embeddingBatchSize ?? 32}
-                onChange={(event) => setSettings({ ...settings, embeddingBatchSize: Number(event.target.value) || 32 })}
-              />
-                </label>
-                <label>
-              自动增量更新策略
-              <select
-                value={settings.embeddingAutoIndex ?? "local_only"}
-                onChange={(event) => setSettings({ ...settings, embeddingAutoIndex: event.target.value as Settings["embeddingAutoIndex"] })}
-              >
-                <option value="local_only">仅本地/局域网模型自动更新（推荐）</option>
-                <option value="always">所有模型变更后自动更新</option>
-                <option value="off">关闭（仅手动生成）</option>
-              </select>
-                </label>
-                <label className="wide-field">
-              Query 检索指令前缀（可选）
-              <input
-                value={settings.embeddingQueryInstruction ?? ""}
-                placeholder="留空则对 Qwen3-Embedding 自动补全学术检索指令"
-                onChange={(event) => setSettings({ ...settings, embeddingQueryInstruction: event.target.value })}
-              />
-                </label>
-                <div className="embedding-status-panel wide-field">
-		              <div>
-		                <strong>
-		                  {embeddingDraftDiffersFromSaved
-		                    ? embeddingDraftTestPassed
-		                      ? "当前配置测试通过，等待保存"
-		                      : "当前 Embedding 配置尚未保存"
-		                    : embeddingStatus
-		                    ? knowledgeEmbeddingStatusLabel(embeddingStatus)
-		                    : "语义索引：尚未加载"}
-		                </strong>
-		                <span
-		                  className={
-		                    embeddingDraftDiffersFromSaved
-		                      ? "embedding-configuration-notice"
-		                      : embeddingStatus?.configurationError
-		                      ? "embedding-configuration-error"
-		                      : undefined
-		                  }
-		                >
-		                  {embeddingDraftDiffersFromSaved
-		                    ? embeddingDraftTestPassed
-			                      ? `${embeddingTest?.model ?? settings.embeddingModel ?? "Embedding"} 已测试通过，点击“保存并生成”即可应用配置并建立新索引。`
-		                      : "这里展示的是尚未保存的表单配置；测试可直接使用草稿，索引生成前会先自动保存。"
-		                    : embeddingStatus?.configurationError
-		                    ? embeddingStatus.configurationError
-		                    : embeddingStatus
-	                    ? `${embeddingStatus.provider} / ${embeddingStatus.model || "未填写模型"} · ${embeddingStatus.dimension} 维 · 失败 ${embeddingStatus.failed} · 过期 ${embeddingStatus.staleEmbeddings}`
-	                    : "保存配置后可在这里查看知识块向量索引覆盖情况。"}
-                </span>
-                {embeddingStatus && embeddingStatus.chunks > 0 && (
-                  <div className="embedding-progress-wrap" aria-label="语义索引覆盖进度">
-                    <div className="embedding-progress-track">
-                      <div
-                        className="embedding-progress-bar"
-                        style={{
-                          width: `${Math.min(100, Math.round((embeddingStatus.embedded / Math.max(1, embeddingStatus.chunks)) * 100))}%`
-                        }}
-                      />
+                      <ol className="oauth-step-list">
+                        <li>
+                          <strong>注册应用</strong>
+                          <span>在 Mendeley 开发者后台新建应用，Redirect URI 填为下方回调地址（可点“复制”）。</span>
+                        </li>
+                        <li>
+                          <strong>填写凭据</strong>
+                          <span>把应用生成的 Client ID / Secret 填到下方并保存。{mendeleyHasClientId && mendeleyHasClientSecret ? "（✓ 已填写）" : "（待填写）"}</span>
+                        </li>
+                        <li>
+                          <strong>完成授权</strong>
+                          <span>点击“OAuth 连接”，在系统浏览器中登录并允许；本页会自动检测到连接完成，无需手动刷新。</span>
+                        </li>
+                      </ol>
+                      {mendeleyOAuth && (
+                        <div className={`mendeley-oauth-status ${mendeleyOAuth.connected ? "connected" : ""}`}>
+                          <span className="mendeley-oauth-status-dot" aria-hidden="true" />
+                          <span>
+                            {mendeleyOAuth.connected
+                              ? `已连接${mendeleyOAuth.expiresAt ? ` · 授权到期：${formatDateTime(mendeleyOAuth.expiresAt)}` : ""}`
+                              : mendeleyHasClientId && mendeleyHasClientSecret
+                                ? "凭据已配置，尚未完成授权（继续第 3 步）"
+                                : "尚未配置凭据（继续第 1、2 步）"}
+                          </span>
+                        </div>
+                      )}
+                      <label className="wide-field">
+                        Mendeley OAuth Client ID
+                        <input
+                          value={settings.mendeleyClientId ?? ""}
+                          placeholder={settings.mendeleyClientIdSet ? "已保存，留空则不修改" : "从 Mendeley 开发者后台复制 Client ID"}
+                          onChange={(event) => setSettings({ ...settings, mendeleyClientId: event.target.value })}
+                        />
+                      </label>
+                      <label className="wide-field">
+                        Mendeley OAuth Client Secret
+                        <input
+                          type="password"
+                          value={settings.mendeleyClientSecret ?? ""}
+                          placeholder={settings.mendeleyClientSecretSet ? "已保存，留空则不修改" : "从 Mendeley 开发者后台复制 Client Secret"}
+                          onChange={(event) => setSettings({ ...settings, mendeleyClientSecret: event.target.value })}
+                        />
+                      </label>
+                      <label className="wide-field">
+                        Mendeley OAuth Redirect URI
+                        <div className="copyable-input-row">
+                          <input
+                            value={mendeleyRedirectUri}
+                            onChange={(event) => setSettings({ ...settings, mendeleyRedirectUri: event.target.value })}
+                          />
+                          <button type="button" onClick={() => copyMendeleyText(mendeleyRedirectUri, "回调地址")}>
+                            <Copy size={14} />
+                            复制
+                          </button>
+                        </div>
+                      </label>
                     </div>
-                    <small className="embedding-progress-meta">
-                      {embeddingRebuildProgress
-                        ? `第 ${embeddingRebuildProgress.batch} 批处理中 · 已新增 ${embeddingRebuildProgress.generated} · 剩余 ${embeddingRebuildProgress.remaining}`
-                        : `已向量化 ${embeddingStatus.embedded}/${embeddingStatus.chunks} 块 (${Math.round((embeddingStatus.embedded / Math.max(1, embeddingStatus.chunks)) * 100)}%)`}
-                    </small>
+                    <div className="settings-actions wide-field">
+                      <button type="button" onClick={checkMendeley}>检测 Mendeley</button>
+                      <button type="button" onClick={importMendeleyLocal}>导入本地缓存</button>
+                      <button type="button" onClick={connectMendeleyOAuth} disabled={mendeleyOAuthWaiting}>
+                        {mendeleyOAuthWaiting ? <Loader2 className="spin" size={14} /> : <Link2 size={14} />}
+                        {mendeleyOAuthWaiting ? "等待浏览器授权…" : "OAuth 连接"}
+                      </button>
+                      <button type="button" onClick={disconnectMendeleyOAuth} disabled={!mendeleyOAuth?.connected}>
+                        断开
+                      </button>
+                      <button type="button" onClick={refreshMendeleyOAuthStatus}>
+                        <RefreshCw size={14} />
+                        刷新授权状态
+                      </button>
+                      <button type="button" className="secondary-action" onClick={syncMendeleyOfficial} disabled={!mendeleyOAuth?.connected}>
+                        <CloudDownload size={14} />
+                        同步官方库
+                      </button>
+                    </div>
+                    {mendeleyOAuthWaiting && (
+                      <p className="settings-note wide-field">正在等待浏览器授权完成… 本页每 2.5 秒自动检测一次，最多等待约 3 分钟。</p>
+                    )}
+                    {mendeleyAuthorizationUrl && (
+                      <div className="oauth-link-panel wide-field">
+                        <div>
+                          <strong>授权链接已生成</strong>
+                          <span>如果系统浏览器没有自动打开 Mendeley 登录页，可以手动打开或复制这个链接。授权成功后本页会自动检测。</span>
+                        </div>
+                        <div className="oauth-link-actions">
+                          <button type="button" className="text-button" onClick={() => void openExternalUrl(mendeleyAuthorizationUrl)}>
+                            <Link2 size={14} />
+                            打开授权页
+                          </button>
+                          <button type="button" onClick={() => copyMendeleyText(mendeleyAuthorizationUrl, "授权链接")}>
+                            <Copy size={14} />
+                            复制授权链接
+                          </button>
+                        </div>
+                        <code>{mendeleyAuthorizationUrl}</code>
+                      </div>
+                    )}
+                    <label className="check-row wide-field">
+                      <input type="checkbox" checked={downloadMendeleyFiles} onChange={(event) => setDownloadMendeleyFiles(event.target.checked)} />
+                      同步官方库时同时下载 PDF 到本机应用目录
+                    </label>
+                    {mendeleyOAuth && (
+                      <p className="settings-note wide-field">
+                        OAuth 状态：{mendeleyOAuth.connected ? "已连接" : "未连接"} · Client ID：{mendeleyOAuth.hasClientId ? "已配置" : "未配置"} · Secret：
+                        {mendeleyOAuth.hasClientSecret ? "已配置" : "未配置"} · 回调：{mendeleyOAuth.redirectUri}
+                      </p>
+                    )}
+                    {mendeleyMessage && <p className="settings-note wide-field">{mendeleyMessage}</p>}
+                    {syncDiagnostics && (
+                      <div className="settings-subcard wide-field sync-diagnostics-section">
+                        <div className="sync-history-heading">
+                          <h4>同步诊断 / 验收结果</h4>
+                          <button type="button" className="icon-button" onClick={refreshSyncHistory} title="刷新同步诊断">
+                            <RefreshCw size={14} />
+                          </button>
+                        </div>
+                        <div className="diagnostic-summary">
+                          <span>数据目录：{syncDiagnostics.dataDir}</span>
+                          <span>
+                            本地库：{syncDiagnostics.libraryCounts.papers} 篇论文 · {syncDiagnostics.libraryCounts.files} 个文件 · {syncDiagnostics.libraryCounts.annotations} 条批注
+                          </span>
+                          {syncDiagnostics.fileHealth && (
+                            <span>
+                              文件健康：{syncDiagnostics.fileHealth.counts.papersWithAvailableFiles} 篇可阅读 · {syncDiagnostics.fileHealth.counts.papersWithoutFiles} 篇无 PDF ·{" "}
+                              {syncDiagnostics.fileHealth.counts.papersWithRemoteFiles} 篇云端未下载 ·{" "}
+                              {syncDiagnostics.fileHealth.counts.papersWithMissingFiles} 篇文件丢失
+                            </span>
+                          )}
+                          {syncDiagnostics.latestMendeleySync ? (
+                            <span>
+                              最近 Mendeley 云端同步：{formatDateTime(syncDiagnostics.latestMendeleySync.created_at)} · {syncStatusLabel(syncDiagnostics.latestMendeleySync.status)}
+                            </span>
+                          ) : (
+                            <span>最近 Mendeley 云端同步：暂无</span>
+                          )}
+                        </div>
+                        {syncDiagnostics.fileHealth && (
+                          <div className="diagnostic-health-metrics">
+                            <span>
+                              <strong>{syncDiagnostics.fileHealth.counts.papersWithAvailableFiles}</strong>
+                              可阅读
+                            </span>
+                            <span>
+                              <strong>{syncDiagnostics.fileHealth.counts.papersWithoutFiles}</strong>
+                              无 PDF
+                            </span>
+                            <span>
+                              <strong>{syncDiagnostics.fileHealth.counts.papersWithRemoteFiles}</strong>
+                              云端未下载
+                            </span>
+                            <span className={syncDiagnostics.fileHealth.counts.papersWithMissingFiles > 0 ? "danger" : ""}>
+                              <strong>{syncDiagnostics.fileHealth.counts.papersWithMissingFiles}</strong>
+                              文件丢失
+                            </span>
+                            <span>
+                              <strong>{syncDiagnostics.fileHealth.counts.totalPapers}</strong>
+                              全部文献
+                            </span>
+                          </div>
+                        )}
+                        {syncDiagnostics.fileHealth &&
+                          (syncDiagnostics.fileHealth.samples.withoutFiles.length > 0 ||
+                            syncDiagnostics.fileHealth.samples.remoteFiles.length > 0 ||
+                            syncDiagnostics.fileHealth.samples.missingFiles.length > 0) && (
+                            <div className="diagnostic-samples">
+                              {syncDiagnostics.fileHealth.samples.withoutFiles.length > 0 && (
+                                <div>
+                                  <strong>无 PDF 样例</strong>
+                                  <span>{syncDiagnostics.fileHealth.samples.withoutFiles.map((paper) => paper.title).join("；")}</span>
+                                </div>
+                              )}
+                              {syncDiagnostics.fileHealth.samples.remoteFiles.length > 0 && (
+                                <div>
+                                  <strong>云端未下载样例</strong>
+                                  <span>{syncDiagnostics.fileHealth.samples.remoteFiles.map((paper) => paper.title).join("；")}</span>
+                                </div>
+                              )}
+                              {syncDiagnostics.fileHealth.samples.missingFiles.length > 0 && (
+                                <div>
+                                  <strong>文件丢失样例</strong>
+                                  <span>{syncDiagnostics.fileHealth.samples.missingFiles.map((paper) => paper.title).join("；")}</span>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        <div className="diagnostic-check-list">
+                          {syncDiagnostics.checks.map((check) => (
+                            <article className={`diagnostic-check ${diagnosticStatusClass(check.status)}`} key={check.key}>
+                              <div>
+                                <strong>{check.label}</strong>
+                                <span>{check.detail}</span>
+                              </div>
+                              <small>{diagnosticStatusLabel(check.status)}</small>
+                            </article>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <div className="settings-subcard wide-field sync-history-section">
+                      <div className="sync-history-heading">
+                        <h4>最近同步记录</h4>
+                        <button type="button" className="icon-button" onClick={refreshSyncHistory} title="刷新同步记录">
+                          <RefreshCw size={14} />
+                        </button>
+                      </div>
+                      {syncHistory.length === 0 ? (
+                        <p className="settings-empty-note">还没有同步记录。完成一次 Zotero 或 Mendeley 同步后会显示在这里。</p>
+                      ) : (
+                        <div className="sync-history-list">
+                          {syncHistory.map((run) => (
+                            <article className="sync-history-item" key={run.id}>
+                              <div className="sync-history-main">
+                                <strong>
+                                  {sourceLabel(run.source)} · {syncActionLabel(run.action)}
+                                </strong>
+                                <span>
+                                  {formatDateTime(run.created_at)} · {syncStatusLabel(run.status)}
+                                </span>
+                              </div>
+                              <p>{syncHistorySummary(run)}</p>
+                              {run.message && <span className="sync-history-message">{run.message}</span>}
+                            </article>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                )}
-              </div>
-              <div className="embedding-status-actions">
-                <button className="text-button" type="button" onClick={testEmbeddingConnection} disabled={embeddingTesting || embeddingRebuilding}>
-                  {embeddingTesting ? <Loader2 size={14} className="spin" /> : <CheckCircle2 size={14} />}
-                  测试 Embedding
-                </button>
-                <button className="text-button" type="button" onClick={refreshEmbeddingStatus} disabled={embeddingRebuilding}>
-                  <RefreshCw size={14} />
-                  刷新状态
-                </button>
-                {embeddingRebuilding ? (
-                  <button
-                    className="secondary-action"
-                    type="button"
-                    onClick={stopRebuildEmbeddingIndex}
-                  >
-                    <Loader2 size={14} className="spin" />
-                    停止生成
-                  </button>
-                ) : (
-                  <button
-                    className="secondary-action"
-                    type="button"
-                    onClick={rebuildEmbeddingIndex}
-                    disabled={Boolean(embeddingDraftConfigurationError)}
-                    title={embeddingDraftConfigurationError || (embeddingDraftDiffersFromSaved ? "保存当前配置并生成语义索引" : "自动分批补齐全部未向量化知识块")}
-                  >
-                    <Sparkles size={14} />
-                    {embeddingDraftDiffersFromSaved ? "保存并生成" : "生成/更新"}
-                  </button>
-                )}
-              </div>
-                </div>
-                {!embeddingDraftDiffersFromSaved && embeddingStatus?.failedSamples && embeddingStatus.failedSamples.length > 0 && (
-                  <div className="embedding-failure-list wide-field">
-                <strong>最近索引失败样例</strong>
-                {embeddingStatus.failedSamples.map((sample) => (
-                  <article key={sample.chunkId}>
-                    <span>
-                      {sample.paperTitle} · {sample.title || sample.sourceType || "知识块"}
-                    </span>
-                    <small>{sample.error}</small>
-                  </article>
-                ))}
-                  </div>
-                )}
-                {embeddingTest && (
-                  <div className={`llm-test-result wide-field ${embeddingTest.ok ? (embeddingTest.dimensionMatched === false ? "warning" : "ok") : "error"}`}>
-                <div className="llm-test-heading">
-                  {embeddingTest.ok ? <CheckCircle2 size={16} /> : <X size={16} />}
-                  <strong>{embeddingTest.ok ? (embeddingTest.dimensionMatched === false ? "Embedding 测试通过，维度需调整" : "Embedding 测试通过") : "Embedding 测试失败"}</strong>
-                  <span>{embeddingTest.elapsedMs > 0 ? `${embeddingTest.elapsedMs} ms` : "未完成请求"}</span>
-                </div>
-                <p>{embeddingTest.message}</p>
-                <div className="llm-test-meta">
-                  {embeddingTest.provider && <span>接口：{embeddingTest.provider}</span>}
-                  {embeddingTest.model && <span>模型：{embeddingTest.model}</span>}
-                  {embeddingTest.dimension && <span>实际维度：{embeddingTest.dimension}</span>}
-                  {embeddingTest.configuredDimension && <span>配置维度：{embeddingTest.configuredDimension}</span>}
-                </div>
-                {embeddingTest.ok && embeddingTest.dimensionMatched === false && embeddingTest.dimension && (
-                  <div className="llm-test-actions">
-                    <button
-                      className="secondary-action"
-                      type="button"
-                      onClick={() => setSettings({ ...settings, embeddingDimension: embeddingTest.dimension })}
-                    >
-                      套用实际维度
-                    </button>
-                  </div>
-                )}
-                  </div>
-                )}
+                </section>
 
-                <div className="settings-section settings-group-heading settings-subsection-heading wide-field" data-tour-id="settings-reranker">
-                  <h3>Reranker / 两阶段精排设置（可选）</h3>
-                  <p>接入兼容 `/v1/rerank` 的交叉编码重排服务（如工作站部署的 Qwen3-Reranker-0.6B），对混合召回候选二次打分；网络不可达时自动回退 RRF。</p>
-                </div>
-                <label className="reranker-toggle-field wide-field">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(settings.rerankerEnabled)}
-                    onChange={(event) => setSettings({ ...settings, rerankerEnabled: event.target.checked })}
-                  />
-                  <span>启用两阶段 Reranker 精排</span>
-                </label>
-                <label>
-                  Reranker Base URL
-                  <input
-                    value={settings.rerankerBaseUrl ?? ""}
-                    placeholder="http://172.31.170.194:8084/v1"
-                    onChange={(event) => setSettings({ ...settings, rerankerBaseUrl: event.target.value })}
-                  />
-                </label>
-                <label>
-                  Reranker API key
-                  <input
-                    type="password"
-                    placeholder={settings.rerankerApiKeySet ? "已保存，留空则不修改" : "同主机留空自动复用 Embedding Key"}
-                    value={settings.rerankerApiKey ?? ""}
-                    onChange={(event) => setSettings({ ...settings, rerankerApiKey: event.target.value })}
-                  />
-                </label>
-                <label>
-                  Reranker 模型
-                  <input
-                    value={settings.rerankerModel ?? ""}
-                    placeholder="Qwen3-Reranker-0.6B"
-                    onChange={(event) => setSettings({ ...settings, rerankerModel: event.target.value })}
-                  />
-                </label>
-                <label>
-                  Reranker 路径
-                  <input
-                    value={settings.rerankerPath ?? "/rerank"}
-                    placeholder="/rerank"
-                    onChange={(event) => setSettings({ ...settings, rerankerPath: event.target.value })}
-                  />
-                </label>
-                <label>
-                  精排候选基准 Top-N
-                  <input
-                    type="number"
-                    min={1}
-                    max={50}
-                    value={settings.rerankerTopN ?? 8}
-                    onChange={(event) => setSettings({ ...settings, rerankerTopN: Number(event.target.value) || 8 })}
-                  />
-                </label>
-                <div className="embedding-status-panel wide-field">
-                  <div>
-                    <strong>{settings.rerankerEnabled ? "Reranker 两阶段精排：已启用" : "Reranker 两阶段精排：未启用"}</strong>
-                    <span>
-                      {settings.rerankerModel
-                        ? `${settings.rerankerModel} · ${settings.rerankerBaseUrl || "未填写地址"}${settings.rerankerPath || "/rerank"}`
-                        : "填写工作站 Reranker 地址与模型后，可先点击右侧按钮测试连通性与跨语言打分。"}
-                    </span>
-                  </div>
-                  <div className="embedding-status-actions">
-                    <button className="text-button" type="button" onClick={testRerankerConnection} disabled={rerankerTesting}>
-                      {rerankerTesting ? <Loader2 size={14} className="spin" /> : <CheckCircle2 size={14} />}
-                      测试 Reranker
+                <section className="settings-card" data-tour-id="settings-ui">
+                  <div className="settings-card-header">
+                    <div>
+                      <h3>界面偏好</h3>
+                      <p>调整工作台字体、字号、控件密度和整体色彩风格。保存后立即生效。</p>
+                    </div>
+                    <button className="settings-onboarding-replay" type="button" onClick={replayOnboardingFromSettings}>
+                      <Sparkles size={14} />
+                      <span>重新播放新手指引</span>
                     </button>
                   </div>
-                </div>
-                {rerankerTest && (
-                  <div className={`llm-test-result wide-field ${rerankerTest.ok ? (rerankerTest.rankingPassed === false ? "warning" : "ok") : "error"}`}>
-                    <div className="llm-test-heading">
-                      {rerankerTest.ok ? <CheckCircle2 size={16} /> : <X size={16} />}
-                      <strong>{rerankerTest.ok ? "Reranker 测试通过" : "Reranker 测试失败"}</strong>
-                      <span>{rerankerTest.elapsedMs > 0 ? `${rerankerTest.elapsedMs} ms` : "未完成请求"}</span>
+                  <div className="settings-grid">
+                    <div className="workspace-mode-settings wide-field">
+                      <div>
+                        <strong>工作模式</strong>
+                        <span>切换不会删除数据，基础阅读模式只会停止加载和维护知识库能力。</span>
+                      </div>
+                      <div className="workspace-mode-segmented" role="radiogroup" aria-label="工作模式">
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={(settings.workspaceMode ?? "knowledge") === "reading"}
+                          className={(settings.workspaceMode ?? "knowledge") === "reading" ? "selected" : ""}
+                          onClick={() => setSettings({ ...settings, workspaceMode: "reading" })}
+                        >
+                          基础阅读
+                          <small>发现、管理、阅读、批注、翻译、单篇问答、报告</small>
+                        </button>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={(settings.workspaceMode ?? "knowledge") === "knowledge"}
+                          className={(settings.workspaceMode ?? "knowledge") === "knowledge" ? "selected" : ""}
+                          onClick={() => setSettings({ ...settings, workspaceMode: "knowledge" })}
+                        >
+                          知识库研究
+                          <small>额外启用知识块、Embedding、跨文献检索和研究问答</small>
+                        </button>
+                      </div>
                     </div>
-                    <p>{rerankerTest.message}</p>
-                    <div className="llm-test-meta">
-                      {rerankerTest.model && <span>模型：{rerankerTest.model}</span>}
-                      {typeof rerankerTest.topScore === "number" && <span>相关得分：{rerankerTest.topScore.toFixed(4)}</span>}
-                      {typeof rerankerTest.bottomScore === "number" && <span>干扰得分：{rerankerTest.bottomScore.toFixed(4)}</span>}
+                    <div className="knowledge-data-settings wide-field">
+                      <div>
+                        <strong>知识库数据</strong>
+                        <span>基础模式会保留这些数据，切回知识库模式后可继续使用。</span>
+                      </div>
+                      <div className="knowledge-data-metrics">
+                        <span><strong>{knowledgeDataSummary?.chunks ?? 0}</strong>知识块</span>
+                        <span><strong>{knowledgeDataSummary?.vectors ?? 0}</strong>向量</span>
+                        <span><strong>{knowledgeDataSummary?.failedVectors ?? 0}</strong>失败向量</span>
+                        <span><strong>{knowledgeDataSummary?.coveredPapers ?? 0}</strong>覆盖论文</span>
+                      </div>
+                      <button className="text-button danger" type="button" disabled={knowledgeDataClearing || !knowledgeDataSummary?.chunks} onClick={() => void clearKnowledgeData()}>
+                        {knowledgeDataClearing ? <Loader2 size={14} className="spin" /> : <Trash2 size={14} />}
+                        清理知识库索引
+                      </button>
+                    </div>
+                    <label>
+                      字体风格
+                      <select value={settings.uiFontFamily ?? "system"} onChange={(event) => setSettings({ ...settings, uiFontFamily: event.target.value as Settings["uiFontFamily"] })}>
+                        <option value="system">系统默认</option>
+                        <option value="modern">现代无衬线</option>
+                        <option value="reading">长文阅读</option>
+                        <option value="serif">学术衬线</option>
+                      </select>
+                    </label>
+                    <label>
+                      界面字号
+                      <select value={settings.uiFontScale ?? "normal"} onChange={(event) => setSettings({ ...settings, uiFontScale: event.target.value as Settings["uiFontScale"] })}>
+                        <option value="xsmall">超小</option>
+                        <option value="small">小号</option>
+                        <option value="normal">标准</option>
+                        <option value="medium">稍大</option>
+                        <option value="large">偏大</option>
+                        <option value="xlarge">大号</option>
+                        <option value="xxlarge">特大</option>
+                      </select>
+                    </label>
+                    <label>
+                      控件密度
+                      <select value={settings.uiDensity ?? "cozy"} onChange={(event) => setSettings({ ...settings, uiDensity: event.target.value as Settings["uiDensity"] })}>
+                        <option value="compact">紧凑</option>
+                        <option value="cozy">平衡</option>
+                        <option value="comfortable">舒展</option>
+                      </select>
+                    </label>
+                    <label>
+                      色彩风格
+                      <select value={settings.uiTheme ?? "jade"} onChange={(event) => setSettings({ ...settings, uiTheme: event.target.value as Settings["uiTheme"] })}>
+                        <option value="jade">青玉绿</option>
+                        <option value="graphite">石墨灰</option>
+                        <option value="indigo">靛蓝</option>
+                        <option value="warm">暖纸张</option>
+                      </select>
+                    </label>
+                  </div>
+                </section>
+
+                <section className="settings-card" data-tour-id="settings-ai" ref={(element) => { sectionRefs.current.ai = element; }}>
+                  <div className="settings-card-header">
+                    <div>
+                      <h3>AI 服务与多模型路由</h3>
+                      <p>管理多渠道供应商与模型池，配置自动档位路由与故障备用链。</p>
                     </div>
                   </div>
+                  <div className="settings-grid">
+                    <MemoProviderHubPanel setMessage={setMessage} />
+                    <label>
+                      默认翻译语言
+                      <input value={settings.defaultLanguage ?? ""} onChange={(event) => setSettings({ ...settings, defaultLanguage: event.target.value })} />
+                    </label>
+                  </div>
+                </section>
+
+                {(settings.workspaceMode ?? "knowledge") === "knowledge" && (
+                  <>
+                    <section className="settings-card" data-tour-id="settings-embedding">
+                      <div className="settings-card-header">
+                        <div>
+                          <h3>Embedding / 语义索引设置</h3>
+                          <p>用于语义检索和 RAG。点击“生成/更新”时会调用当前配置的服务生成向量；选择“本地服务”可离线生成轻量索引。</p>
+                        </div>
+                      </div>
+                      <div className="settings-grid">
+                        <label>
+                          Embedding 接口
+                          <select
+                            value={settings.embeddingProvider ?? "openai_compatible"}
+                            onChange={(event) => setSettings({ ...settings, embeddingProvider: event.target.value as Settings["embeddingProvider"] })}
+                          >
+                            <option value="openai_compatible">OpenAI-compatible / API 中转</option>
+                            <option value="ollama">Ollama</option>
+                            <option value="local">本地轻量索引（离线）</option>
+                            <option value="disabled">暂不启用</option>
+                          </select>
+                        </label>
+                        <label>
+                          Embedding Base URL
+                          <input
+                            value={settings.embeddingBaseUrl ?? ""}
+                            placeholder="https://api.example.com/v1"
+                            onChange={(event) => setSettings({ ...settings, embeddingBaseUrl: event.target.value })}
+                          />
+                        </label>
+                        <label>
+                          Embedding API key
+                          <input
+                            type="password"
+                            placeholder={settings.embeddingApiKeySet ? "已保存，留空则不修改" : "API 中转或云模型需要时填写"}
+                            value={settings.embeddingApiKey ?? ""}
+                            onChange={(event) => setSettings({ ...settings, embeddingApiKey: event.target.value })}
+                          />
+                        </label>
+                        <label>
+                          Embedding 模型
+                          <input
+                            value={settings.embeddingModel ?? ""}
+                            placeholder="qwen3-embedding:0.6b / bge-m3 / text-embedding-3-small"
+                            onChange={(event) => setSettings({ ...settings, embeddingModel: event.target.value })}
+                          />
+                        </label>
+                        <label>
+                          向量维度
+                          <input
+                            type="number"
+                            min={1}
+                            max={100000}
+                            value={settings.embeddingDimension ?? 1536}
+                            onChange={(event) => setSettings({ ...settings, embeddingDimension: Number(event.target.value) || 1536 })}
+                          />
+                        </label>
+                        <label>
+                          Embedding 路径
+                          <input
+                            value={settings.embeddingPath ?? "/embeddings"}
+                            placeholder="/embeddings"
+                            onChange={(event) => setSettings({ ...settings, embeddingPath: event.target.value })}
+                          />
+                        </label>
+                        <label>
+                          批处理数量
+                          <input
+                            type="number"
+                            min={1}
+                            max={256}
+                            value={settings.embeddingBatchSize ?? 32}
+                            onChange={(event) => setSettings({ ...settings, embeddingBatchSize: Number(event.target.value) || 32 })}
+                          />
+                        </label>
+                        <label>
+                          自动增量更新策略
+                          <select
+                            value={settings.embeddingAutoIndex ?? "local_only"}
+                            onChange={(event) => setSettings({ ...settings, embeddingAutoIndex: event.target.value as Settings["embeddingAutoIndex"] })}
+                          >
+                            <option value="local_only">仅本地/局域网模型自动更新（推荐）</option>
+                            <option value="always">所有模型变更后自动更新</option>
+                            <option value="off">关闭（仅手动生成）</option>
+                          </select>
+                        </label>
+                        <label className="wide-field">
+                          Query 检索指令前缀（可选）
+                          <input
+                            value={settings.embeddingQueryInstruction ?? ""}
+                            placeholder="留空则对 Qwen3-Embedding 自动补全学术检索指令"
+                            onChange={(event) => setSettings({ ...settings, embeddingQueryInstruction: event.target.value })}
+                          />
+                        </label>
+                        <div className="embedding-status-panel wide-field">
+                          <div>
+                            <strong>
+                              {embeddingDraftDiffersFromSaved
+                                ? embeddingDraftTestPassed
+                                  ? "当前配置测试通过，等待保存"
+                                  : "当前 Embedding 配置尚未保存"
+                                : embeddingStatus
+                                  ? knowledgeEmbeddingStatusLabel(embeddingStatus)
+                                  : "语义索引：尚未加载"}
+                            </strong>
+                            <span
+                              className={
+                                embeddingDraftDiffersFromSaved
+                                  ? "embedding-configuration-notice"
+                                  : embeddingStatus?.configurationError
+                                    ? "embedding-configuration-error"
+                                    : undefined
+                              }
+                            >
+                              {embeddingDraftDiffersFromSaved
+                                ? embeddingDraftTestPassed
+                                  ? `${embeddingTest?.model ?? settings.embeddingModel ?? "Embedding"} 已测试通过，点击“保存并生成”即可应用配置并建立新索引。`
+                                  : "这里展示的是尚未保存的表单配置；测试可直接使用草稿，索引生成前会先自动保存。"
+                                : embeddingStatus?.configurationError
+                                  ? embeddingStatus.configurationError
+                                  : embeddingStatus
+                                    ? `${embeddingStatus.provider} / ${embeddingStatus.model || "未填写模型"} · ${embeddingStatus.dimension} 维 · 失败 ${embeddingStatus.failed} · 过期 ${embeddingStatus.staleEmbeddings}`
+                                    : "保存配置后可在这里查看知识块向量索引覆盖情况。"}
+                            </span>
+                            {embeddingStatus && embeddingStatus.chunks > 0 && (
+                              <div className="embedding-progress-wrap" aria-label="语义索引覆盖进度">
+                                <div className="embedding-progress-track">
+                                  <div
+                                    className="embedding-progress-bar"
+                                    style={{
+                                      width: `${Math.min(100, Math.round((embeddingStatus.embedded / Math.max(1, embeddingStatus.chunks)) * 100))}%`
+                                    }}
+                                  />
+                                </div>
+                                <small className="embedding-progress-meta">
+                                  {embeddingRebuildProgress
+                                    ? `第 ${embeddingRebuildProgress.batch} 批处理中 · 已新增 ${embeddingRebuildProgress.generated} · 剩余 ${embeddingRebuildProgress.remaining}`
+                                    : `已向量化 ${embeddingStatus.embedded}/${embeddingStatus.chunks} 块 (${Math.round((embeddingStatus.embedded / Math.max(1, embeddingStatus.chunks)) * 100)}%)`}
+                                </small>
+                              </div>
+                            )}
+                          </div>
+                          <div className="embedding-status-actions">
+                            <button className="text-button" type="button" onClick={testEmbeddingConnection} disabled={embeddingTesting || embeddingRebuilding}>
+                              {embeddingTesting ? <Loader2 size={14} className="spin" /> : <CheckCircle2 size={14} />}
+                              测试 Embedding
+                            </button>
+                            <button className="text-button" type="button" onClick={refreshEmbeddingStatus} disabled={embeddingRebuilding}>
+                              <RefreshCw size={14} />
+                              刷新状态
+                            </button>
+                            {embeddingRebuilding ? (
+                              <button
+                                className="secondary-action"
+                                type="button"
+                                onClick={stopRebuildEmbeddingIndex}
+                              >
+                                <Loader2 size={14} className="spin" />
+                                停止生成
+                              </button>
+                            ) : (
+                              <button
+                                className="primary-action"
+                                type="button"
+                                onClick={rebuildEmbeddingIndex}
+                                disabled={Boolean(embeddingDraftConfigurationError)}
+                                title={embeddingDraftConfigurationError || (embeddingDraftDiffersFromSaved ? "保存当前配置并生成语义索引" : "自动分批补齐全部未向量化知识块")}
+                              >
+                                <Sparkles size={14} />
+                                {embeddingDraftDiffersFromSaved ? "保存并生成" : "生成/更新"}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {!embeddingDraftDiffersFromSaved && embeddingStatus?.failedSamples && embeddingStatus.failedSamples.length > 0 && (
+                          <div className="embedding-failure-list wide-field">
+                            <strong>最近索引失败样例</strong>
+                            {embeddingStatus.failedSamples.map((sample) => (
+                              <article key={sample.chunkId}>
+                                <span>
+                                  {sample.paperTitle} · {sample.title || sample.sourceType || "知识块"}
+                                </span>
+                                <small>{sample.error}</small>
+                              </article>
+                            ))}
+                          </div>
+                        )}
+                        {embeddingTest && (
+                          <div className={`llm-test-result wide-field ${embeddingTest.ok ? (embeddingTest.dimensionMatched === false ? "warning" : "ok") : "error"}`}>
+                            <div className="llm-test-heading">
+                              {embeddingTest.ok ? <CheckCircle2 size={16} /> : <X size={16} />}
+                              <strong>{embeddingTest.ok ? (embeddingTest.dimensionMatched === false ? "Embedding 测试通过，维度需调整" : "Embedding 测试通过") : "Embedding 测试失败"}</strong>
+                              <span>{embeddingTest.elapsedMs > 0 ? `${embeddingTest.elapsedMs} ms` : "未完成请求"}</span>
+                            </div>
+                            <p>{embeddingTest.message}</p>
+                            <div className="llm-test-meta">
+                              {embeddingTest.provider && <span>接口：{embeddingTest.provider}</span>}
+                              {embeddingTest.model && <span>模型：{embeddingTest.model}</span>}
+                              {embeddingTest.dimension && <span>实际维度：{embeddingTest.dimension}</span>}
+                              {embeddingTest.configuredDimension && <span>配置维度：{embeddingTest.configuredDimension}</span>}
+                            </div>
+                            {embeddingTest.ok && embeddingTest.dimensionMatched === false && embeddingTest.dimension && (
+                              <div className="llm-test-actions">
+                                <button
+                                  className="secondary-action"
+                                  type="button"
+                                  onClick={() => setSettings({ ...settings, embeddingDimension: embeddingTest.dimension })}
+                                >
+                                  套用实际维度
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </section>
+
+                    <section className="settings-card" data-tour-id="settings-reranker">
+                      <div className="settings-card-header">
+                        <div>
+                          <h3>Reranker / 两阶段精排设置（可选）</h3>
+                          <p>接入兼容 `/v1/rerank` 的交叉编码重排服务（如工作站部署的 Qwen3-Reranker-0.6B），对混合召回候选二次打分；网络不可达时自动回退 RRF。</p>
+                        </div>
+                      </div>
+                      <div className="settings-grid">
+                        <label className="reranker-toggle-field wide-field">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(settings.rerankerEnabled)}
+                            onChange={(event) => setSettings({ ...settings, rerankerEnabled: event.target.checked })}
+                          />
+                          <span>启用两阶段 Reranker 精排</span>
+                        </label>
+                        <label>
+                          Reranker Base URL
+                          <input
+                            value={settings.rerankerBaseUrl ?? ""}
+                            placeholder="http://172.31.170.194:8084/v1"
+                            onChange={(event) => setSettings({ ...settings, rerankerBaseUrl: event.target.value })}
+                          />
+                        </label>
+                        <label>
+                          Reranker API key
+                          <input
+                            type="password"
+                            placeholder={settings.rerankerApiKeySet ? "已保存，留空则不修改" : "同主机留空自动复用 Embedding Key"}
+                            value={settings.rerankerApiKey ?? ""}
+                            onChange={(event) => setSettings({ ...settings, rerankerApiKey: event.target.value })}
+                          />
+                        </label>
+                        <label>
+                          Reranker 模型
+                          <input
+                            value={settings.rerankerModel ?? ""}
+                            placeholder="Qwen3-Reranker-0.6B"
+                            onChange={(event) => setSettings({ ...settings, rerankerModel: event.target.value })}
+                          />
+                        </label>
+                        <label>
+                          Reranker 路径
+                          <input
+                            value={settings.rerankerPath ?? "/rerank"}
+                            placeholder="/rerank"
+                            onChange={(event) => setSettings({ ...settings, rerankerPath: event.target.value })}
+                          />
+                        </label>
+                        <label>
+                          精排候选基准 Top-N
+                          <input
+                            type="number"
+                            min={1}
+                            max={50}
+                            value={settings.rerankerTopN ?? 8}
+                            onChange={(event) => setSettings({ ...settings, rerankerTopN: Number(event.target.value) || 8 })}
+                          />
+                        </label>
+                        <div className="embedding-status-panel wide-field">
+                          <div>
+                            <strong>{settings.rerankerEnabled ? "Reranker 两阶段精排：已启用" : "Reranker 两阶段精排：未启用"}</strong>
+                            <span>
+                              {settings.rerankerModel
+                                ? `${settings.rerankerModel} · ${settings.rerankerBaseUrl || "未填写地址"}${settings.rerankerPath || "/rerank"}`
+                                : "填写工作站 Reranker 地址与模型后，可先点击右侧按钮测试连通性与跨语言打分。"}
+                            </span>
+                          </div>
+                          <div className="embedding-status-actions">
+                            <button className="text-button" type="button" onClick={testRerankerConnection} disabled={rerankerTesting}>
+                              {rerankerTesting ? <Loader2 size={14} className="spin" /> : <CheckCircle2 size={14} />}
+                              测试 Reranker
+                            </button>
+                          </div>
+                        </div>
+                        {rerankerTest && (
+                          <div className={`llm-test-result wide-field ${rerankerTest.ok ? (rerankerTest.rankingPassed === false ? "warning" : "ok") : "error"}`}>
+                            <div className="llm-test-heading">
+                              {rerankerTest.ok ? <CheckCircle2 size={16} /> : <X size={16} />}
+                              <strong>{rerankerTest.ok ? "Reranker 测试通过" : "Reranker 测试失败"}</strong>
+                              <span>{rerankerTest.elapsedMs > 0 ? `${rerankerTest.elapsedMs} ms` : "未完成请求"}</span>
+                            </div>
+                            <p>{rerankerTest.message}</p>
+                            <div className="llm-test-meta">
+                              {rerankerTest.model && <span>模型：{rerankerTest.model}</span>}
+                              {typeof rerankerTest.topScore === "number" && <span>相关得分：{rerankerTest.topScore.toFixed(4)}</span>}
+                              {typeof rerankerTest.bottomScore === "number" && <span>干扰得分：{rerankerTest.bottomScore.toFixed(4)}</span>}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </section>
+                  </>
                 )}
-                </>}
               </div>
             </div>
           </div>
@@ -1320,8 +1362,8 @@ export function SettingsDialog({
             <span>{isDirty ? "有未保存更改" : "当前已保存"}</span>
             <small>关闭时会提醒，避免误操作丢失修改。</small>
           </div>
-          <button onClick={() => void save(false)} disabled={isSaveDisabled}>
-            {saving ? <Loader2 size={16} className="spin" /> : <Save size={16} />}
+          <button type="button" className="primary-action settings-save-btn" onClick={() => void save(false)} disabled={isSaveDisabled}>
+            {saving ? <Loader2 size={15} className="spin" /> : <Save size={15} />}
             {saving ? "正在保存" : "保存设置"}
           </button>
         </footer>

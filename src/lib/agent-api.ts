@@ -19,6 +19,11 @@ import type {
   LLMProviderTestResult,
   LLMRoutingConfig,
   ModelTier,
+  PaperTable,
+  PaperTableBatchImportResult,
+  PaperTableColumnPreset,
+  PaperTableImportRowResult,
+  PapertableColumnStreamEvent,
   ProviderModelItem,
   SelectableModelsCatalog
 } from "../types";
@@ -46,6 +51,92 @@ async function agentRequest<T>(path: string, options: RequestInit = {}): Promise
     throw new Error(message || `请求失败 (${response.status})`);
   }
   return response.json() as Promise<T>;
+}
+
+async function consumeSseStream<TEvent>(
+  url: string,
+  bodyPayload: unknown,
+  onEvent: (event: TEvent) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(bodyPayload),
+      signal
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      return;
+    }
+    throw new Error(
+      `无法连接本地后端（${API_BASE}）。原始错误：${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+
+  if (!response.ok || !response.body) {
+    let message = response.statusText;
+    try {
+      const data = await response.json();
+      message = data.detail ?? message;
+    } catch {
+      message = await response.text();
+    }
+    throw new Error(message || `流式请求失败 (${response.status})`);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  const dispatchBlock = (block: string) => {
+    const lines = block.split(/\r?\n/);
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (!dataLines.length) {
+      return;
+    }
+    try {
+      const parsed = JSON.parse(dataLines.join("\n"));
+      onEvent({ event: eventName, data: parsed } as TEvent);
+    } catch {
+      // Ignore malformed SSE frame
+    }
+  };
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() ?? "";
+      for (const block of blocks) {
+        if (block.trim()) {
+          dispatchBlock(block);
+        }
+      }
+    }
+    if (buffer.trim()) {
+      dispatchBlock(buffer);
+    }
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      return;
+    }
+    throw error;
+  }
 }
 
 export type CreateAgentSessionPayload = {
@@ -163,86 +254,13 @@ export const agentApi = {
     },
     onEvent: (event: AgentSseEvent) => void,
     signal?: AbortSignal
-  ): Promise<void> => {
-    let response: Response;
-    try {
-      response = await fetch(`${API_BASE}/agent/sessions/${encodeURIComponent(sessionId)}/turns/stream`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-        signal
-      });
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") {
-        return;
-      }
-      throw new Error(
-        `无法连接本地后端（${API_BASE}）。原始错误：${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-
-    if (!response.ok || !response.body) {
-      let message = response.statusText;
-      try {
-        const data = await response.json();
-        message = data.detail ?? message;
-      } catch {
-        message = await response.text();
-      }
-      throw new Error(message || `流式请求失败 (${response.status})`);
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    const dispatchBlock = (block: string) => {
-      const lines = block.split(/\r?\n/);
-      let eventName = "message";
-      const dataLines: string[] = [];
-      for (const line of lines) {
-        if (line.startsWith("event:")) {
-          eventName = line.slice(6).trim();
-        } else if (line.startsWith("data:")) {
-          dataLines.push(line.slice(5).trim());
-        }
-      }
-      if (!dataLines.length) {
-        return;
-      }
-      try {
-        const parsed = JSON.parse(dataLines.join("\n"));
-        onEvent({ event: eventName, data: parsed } as AgentSseEvent);
-      } catch {
-        // Ignore malformed SSE frame
-      }
-    };
-
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) {
-          break;
-        }
-        buffer += decoder.decode(value, { stream: true });
-        const blocks = buffer.split(/\r?\n\r?\n/);
-        buffer = blocks.pop() ?? "";
-        for (const block of blocks) {
-          if (block.trim()) {
-            dispatchBlock(block);
-          }
-        }
-      }
-      if (buffer.trim()) {
-        dispatchBlock(buffer);
-      }
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") {
-        return;
-      }
-      throw error;
-    }
-  },
+  ): Promise<void> =>
+    consumeSseStream<AgentSseEvent>(
+      `${API_BASE}/agent/sessions/${encodeURIComponent(sessionId)}/turns/stream`,
+      payload,
+      onEvent,
+      signal
+    ),
 
   confirmAction: (proposalId: string) =>
     agentRequest<AgentActionProposal>(`/agent/actions/${encodeURIComponent(proposalId)}/confirm`, {
@@ -361,5 +379,92 @@ export const agentApi = {
     agentRequest<{ imported: number; items: LLMProviderProfile[]; routing: LLMRoutingConfig }>(
       "/agent/providers/import",
       { method: "POST", body: JSON.stringify(payload) }
-    )
+    ),
+
+  // Literature Search Papertables
+  listSessionPapertables: (sessionId: string) =>
+    agentRequest<{ items: PaperTable[]; total: number }>(
+      `/agent/sessions/${encodeURIComponent(sessionId)}/papertables`
+    ),
+  getPapertable: (tableId: string) =>
+    agentRequest<PaperTable>(`/agent/papertables/${encodeURIComponent(tableId)}`),
+  updatePapertable: (tableId: string, payload: { name?: string; title?: string }) =>
+    agentRequest<PaperTable>(`/agent/papertables/${encodeURIComponent(tableId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload)
+    }),
+  deletePapertable: (tableId: string) =>
+    agentRequest<{ deleted: boolean; id: string }>(`/agent/papertables/${encodeURIComponent(tableId)}`, {
+      method: "DELETE"
+    }),
+  deletePapertableRow: (tableId: string, rowId: string) =>
+    agentRequest<PaperTable>(
+      `/agent/papertables/${encodeURIComponent(tableId)}/rows/${encodeURIComponent(rowId)}`,
+      { method: "DELETE" }
+    ),
+  importPapertableRow: (
+    tableId: string,
+    rowId: string,
+    options: { downloadPdf?: boolean; buildKnowledge?: boolean } = {}
+  ) =>
+    agentRequest<PaperTableImportRowResult>(
+      `/agent/papertables/${encodeURIComponent(tableId)}/rows/${encodeURIComponent(rowId)}/import`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          downloadPdf: Boolean(options.downloadPdf),
+          buildKnowledge: options.buildKnowledge ?? true
+        })
+      }
+    ),
+  importPapertableBatch: (
+    tableId: string,
+    payload: { rowIds: string[]; downloadPdf?: boolean; buildKnowledge?: boolean }
+  ) =>
+    agentRequest<PaperTableBatchImportResult>(
+      `/agent/papertables/${encodeURIComponent(tableId)}/import-batch`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          rowIds: payload.rowIds,
+          downloadPdf: Boolean(payload.downloadPdf),
+          buildKnowledge: payload.buildKnowledge ?? true
+        })
+      }
+    ),
+  listPapertableColumnPresets: () =>
+    agentRequest<{ items: PaperTableColumnPreset[] }>("/agent/papertables/columns/presets"),
+  streamAddPapertableColumns: (
+    tableId: string,
+    payload: {
+      columns: Array<{ key?: string; label: string; description?: string }>;
+      overwrite?: boolean;
+    },
+    onEvent: (event: PapertableColumnStreamEvent) => void,
+    signal?: AbortSignal
+  ) =>
+    consumeSseStream<PapertableColumnStreamEvent>(
+      `${API_BASE}/agent/papertables/${encodeURIComponent(tableId)}/columns/stream`,
+      payload,
+      onEvent,
+      signal
+    ),
+  deletePapertableColumn: (tableId: string, columnKey: string) =>
+    agentRequest<PaperTable>(
+      `/agent/papertables/${encodeURIComponent(tableId)}/columns/${encodeURIComponent(columnKey)}`,
+      { method: "DELETE" }
+    ),
+  filterPapertable: (tableId: string, payload: Record<string, unknown>) =>
+    agentRequest<{
+      ok: boolean;
+      papertable: PaperTable;
+      createdNew: boolean;
+      beforeCount: number;
+      afterCount: number;
+      removedCount: number;
+      message: string;
+    }>(`/agent/papertables/${encodeURIComponent(tableId)}/filter`, {
+      method: "POST",
+      body: JSON.stringify(payload)
+    })
 };

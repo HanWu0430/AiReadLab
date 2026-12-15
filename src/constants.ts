@@ -85,9 +85,9 @@ export const BRIEF_ONBOARDING_STEPS: OnboardingStep[] = [
   {
     id: "brief-sidebar",
     title: "先认识工作台",
-    body: "左侧是主要入口：文献库负责管理论文，发现用于外部学术检索，底部可以随时唤醒 AI 助手或打开设置。",
-    targetId: "app-sidebar",
-    placement: "right"
+    body: "顶部导航栏左侧可以随时切换「文献库」和「发现」，打开过的论文会以标签页保留，右上角可随时呼出「AI 助手」或打开「设置」。",
+    targetId: "app-chrome-nav",
+    placement: "bottom"
   },
   {
     id: "brief-add-literature",
@@ -116,9 +116,9 @@ export const BRIEF_ONBOARDING_STEPS: OnboardingStep[] = [
   {
     id: "brief-agent",
     title: "随时呼出 AI 助手",
-    body: "点击左侧 AI 助手按钮、右下角悬浮球或按 Cmd/Ctrl + J，即可围绕当前论文、某个集合/标签或整个文献库提问与对比。",
-    targetId: "sidebar-agent",
-    placement: "right"
+    body: "点击右上角「AI 助手」按钮或按 Cmd/Ctrl + J，即可围绕当前论文、某个集合/标签或整个文献库提问与对比。",
+    targetId: "chrome-agent",
+    placement: "bottom"
   },
   {
     id: "brief-reader-toolbar",
@@ -158,7 +158,7 @@ export const DETAILED_ONBOARDING_STEPS: OnboardingStep[] = [
   {
     id: "detailed-workspace",
     title: "工作台整体结构",
-    body: "左侧是主导航，上方是论文标签页。文献库和发现固定保留，打开过的论文会以独立标签形式停留，右侧可停靠 AI 助手并排伴读。",
+    body: "顶部是主导航与论文标签页，「文献库」和「发现」固定保留，打开过的论文会以独立标签停留，右上角可随时打开「AI 助手」与「设置」。",
     targetId: "workspace-shell",
     placement: "bottom"
   },
@@ -221,9 +221,9 @@ export const DETAILED_ONBOARDING_STEPS: OnboardingStep[] = [
   {
     id: "detailed-agent",
     title: "AI 研究助手",
-    body: "AI 助手会在后台自动维护和检索本地知识库，支持跨论文对比综述、按集合/标签问答、单篇精读与报告草稿生成，点击引用可直接跳回对应 PDF 页码。",
-    targetId: "sidebar-agent",
-    placement: "right"
+    body: "点击顶部「AI 助手」即可呼出助手面板。它会在后台自动维护和检索本地知识库，支持跨论文对比综述、按集合/标签问答与单篇精读。",
+    targetId: "chrome-agent",
+    placement: "bottom"
   },
   {
     id: "detailed-settings-basic",

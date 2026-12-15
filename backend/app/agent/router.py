@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Request, UploadFile
 from fastapi.responses import PlainTextResponse, StreamingResponse
 
 from ..database import connect, get_skills_dir, init_db, json_dump
@@ -12,6 +12,11 @@ from .models import (
     AgentTurnPayload,
     CreateSessionPayload,
     DISCLAIMER_VERSION,
+    PapertableAddColumnsPayload,
+    PapertableBatchImportPayload,
+    PapertableFilterPayload,
+    PapertableImportRowPayload,
+    PapertableUpdatePayload,
     ProviderImportPayload,
     ProviderSavePayload,
     ProviderTestPayload,
@@ -22,6 +27,18 @@ from .models import (
     SkillTrustPayload,
     SkillValidatePayload,
     UpdateSessionPayload,
+)
+from .papertables import (
+    PRESET_PAPERTABLE_COLUMNS,
+    delete_papertable,
+    delete_papertable_column,
+    delete_papertable_row,
+    filter_papertable_rows,
+    get_papertable,
+    list_session_papertables,
+    papertable_row_to_discovery_candidate,
+    stream_extract_papertable_columns,
+    update_papertable_meta,
 )
 from .providers import (
     PROVIDER_PRESETS,
@@ -467,3 +484,180 @@ def import_llm_providers_endpoint(payload: ProviderImportPayload) -> dict[str, A
                 imported.append(created)
         routing = save_routing_config(conn, payload.routing.model_dump(exclude_none=True)) if payload.routing else get_routing_config(conn)
     return {"imported": len(imported), "items": imported, "routing": routing}
+
+
+# ===== Literature Search Papertables (.papertable Artifacts) =====
+
+
+@router.get("/sessions/{session_id}/papertables")
+def list_session_papertables_endpoint(session_id: str) -> dict[str, Any]:
+    init_db()
+    with connect() as conn:
+        get_session(conn, session_id)
+        items = list_session_papertables(conn, session_id)
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/papertables/{table_id}")
+def get_papertable_endpoint(table_id: str) -> dict[str, Any]:
+    init_db()
+    with connect() as conn:
+        return get_papertable(conn, table_id)
+
+
+@router.patch("/papertables/{table_id}")
+def update_papertable_endpoint(table_id: str, payload: PapertableUpdatePayload) -> dict[str, Any]:
+    init_db()
+    with connect() as conn:
+        return update_papertable_meta(conn, table_id, name=payload.name, title=payload.title)
+
+
+@router.delete("/papertables/{table_id}")
+def delete_papertable_endpoint(table_id: str) -> dict[str, Any]:
+    init_db()
+    with connect() as conn:
+        return delete_papertable(conn, table_id)
+
+
+@router.delete("/papertables/{table_id}/rows/{row_id}")
+def delete_papertable_row_endpoint(table_id: str, row_id: str) -> dict[str, Any]:
+    init_db()
+    with connect() as conn:
+        return delete_papertable_row(conn, table_id, row_id)
+
+
+@router.post("/papertables/{table_id}/rows/{row_id}/import")
+def import_papertable_row_endpoint(
+    table_id: str,
+    row_id: str,
+    payload: PapertableImportRowPayload,
+    background_tasks: BackgroundTasks,
+) -> dict[str, Any]:
+    from backend.app import main as main_app
+
+    init_db()
+    with connect() as conn:
+        table = get_papertable(conn, table_id)
+    target = next((r for r in table.get("rows") or [] if str(r.get("rowId") or "") == row_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="文献行不存在。")
+
+    candidate = papertable_row_to_discovery_candidate(target)
+    import_res = main_app.import_discovered_paper(
+        main_app.DiscoveryImportPayload(
+            candidate=candidate,
+            downloadPdf=payload.downloadPdf,
+            buildKnowledge=payload.buildKnowledge,
+        ),
+        background_tasks=background_tasks,
+    )
+    with connect() as conn:
+        refreshed_table = get_papertable(conn, table_id)
+    return {"importResult": import_res, "papertable": refreshed_table}
+
+
+@router.post("/papertables/{table_id}/import-batch")
+def import_papertable_batch_endpoint(
+    table_id: str,
+    payload: PapertableBatchImportPayload,
+    background_tasks: BackgroundTasks,
+) -> dict[str, Any]:
+    from backend.app import main as main_app
+
+    init_db()
+    with connect() as conn:
+        table = get_papertable(conn, table_id)
+    rows = table.get("rows") or []
+    wanted = set(payload.rowIds or [])
+    selected_rows = [r for r in rows if (not wanted or str(r.get("rowId") or "") in wanted)]
+    if not selected_rows:
+        raise HTTPException(status_code=400, detail="请选择要导入的文献行。")
+
+    candidates = [papertable_row_to_discovery_candidate(r) for r in selected_rows[:25]]
+    batch_res = main_app.import_discovered_papers_batch(
+        main_app.DiscoveryBatchImportPayload(
+            candidates=candidates,
+            downloadPdf=payload.downloadPdf,
+            buildKnowledge=payload.buildKnowledge,
+        ),
+        background_tasks=background_tasks,
+    )
+    with connect() as conn:
+        refreshed_table = get_papertable(conn, table_id)
+    return {"batchResult": batch_res, "papertable": refreshed_table}
+
+
+@router.get("/papertables/columns/presets")
+def list_papertable_column_presets_endpoint() -> dict[str, Any]:
+    return {"items": list(PRESET_PAPERTABLE_COLUMNS.values())}
+
+
+@router.post("/papertables/{table_id}/columns/stream")
+async def stream_add_papertable_columns_endpoint(
+    table_id: str,
+    payload: PapertableAddColumnsPayload,
+) -> StreamingResponse:
+    init_db()
+    with connect() as conn:
+        get_papertable(conn, table_id)
+    if not payload.columns:
+        raise HTTPException(status_code=400, detail="请至少选择一个要提取的分析列。")
+
+    cols_input = [c.model_dump(exclude_none=True) for c in payload.columns]
+
+    async def event_generator():
+        try:
+            async for event_type, data in stream_extract_papertable_columns(
+                conn_factory=connect,
+                table_id=table_id,
+                columns_input=cols_input,
+                overwrite=payload.overwrite,
+            ):
+                yield f"event: {event_type}\ndata: {json_dump(data)}\n\n"
+            yield f"event: done\ndata: {json_dump({'tableId': table_id})}\n\n"
+        except Exception as exc:
+            yield f"event: error\ndata: {json_dump({'message': str(exc)})}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.delete("/papertables/{table_id}/columns/{column_key}")
+def delete_papertable_column_endpoint(table_id: str, column_key: str) -> dict[str, Any]:
+    init_db()
+    with connect() as conn:
+        return delete_papertable_column(conn, table_id, column_key)
+
+
+@router.post("/papertables/{table_id}/filter")
+def filter_papertable_endpoint(table_id: str, payload: PapertableFilterPayload) -> dict[str, Any]:
+    init_db()
+    with connect() as conn:
+        return filter_papertable_rows(
+            conn,
+            table_id=table_id,
+            min_score=payload.minScore,
+            max_score=payload.maxScore,
+            relevance_tags=payload.relevanceTags,
+            sources=payload.sources,
+            doc_types=payload.docTypes,
+            year_from=payload.yearFrom,
+            year_to=payload.yearTo,
+            require_pdf=payload.requirePdf,
+            require_open_access=payload.requireOpenAccess,
+            require_in_library=payload.requireInLibrary,
+            include_keywords=payload.includeKeywords,
+            exclude_keywords=payload.excludeKeywords,
+            keep_row_ids=payload.keepRowIds,
+            remove_row_ids=payload.removeRowIds,
+            sort_by=payload.sortBy,
+            limit=payload.limit,
+            save_as_new_table=payload.saveAsNewTable,
+            new_table_name=payload.newTableName,
+        )

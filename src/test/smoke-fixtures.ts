@@ -1,7 +1,20 @@
 // Web smoke 用的最小 mock 数据与 API stub。
 // 目标：不依赖真实后端/网络，在 jsdom 中渲染完整 App 并走通主要工作台路径。
 import { vi } from "vitest";
-import type { Paper, PaperFacets, LibraryHealth, ResearchTopic, DiscoveryProfile, Settings } from "../types";
+import type {
+  Paper,
+  PaperFacets,
+  LibraryHealth,
+  ResearchTopic,
+  DiscoveryProfile,
+  DiscoveryProfilePayload,
+  DiscoveryCandidatePoolItem,
+  DiscoveryClearCandidatesResult,
+  DiscoveryRefreshAllResult,
+  DiscoveryRefreshResult,
+  DiscoverySearchResult,
+  Settings
+} from "../types";
 
 export const demoPaper: Paper = {
   id: 1,
@@ -130,7 +143,8 @@ const discoveryProfile: DiscoveryProfile = {
   sort: "submitted-desc",
   lastRefreshedAt: "2026-07-07T00:00:00Z",
   createdAt: "2026-07-07T00:00:00Z",
-  updatedAt: "2026-07-07T00:00:00Z"
+  updatedAt: "2026-07-07T00:00:00Z",
+  counts: { total: 0, new: 0, saved: 0, ignored: 0, imported: 0 }
 } as DiscoveryProfile;
 
 // 覆盖 App 初始化及主要交互会触达的 api 方法。
@@ -141,9 +155,119 @@ export function makeApiMock() {
     getLibraryHealth: vi.fn(async () => libraryHealth),
     getKnowledgeChunkStatus: vi.fn(async () => chunkStatus),
     getKnowledgeEmbeddingStatus: vi.fn(async () => embeddingStatus),
-    getPaper: vi.fn(async () => demoPaper),
-    listDiscoveryProfiles: vi.fn(async () => [discoveryProfile]),
-    listDiscoveryCandidates: vi.fn(async () => []),
+    getPaper: vi.fn(async (_paperId?: number) => demoPaper),
+    updatePaper: vi.fn(async (paperId: number, payload: { readStatus?: string; tags?: string[]; collections?: string[] }) => ({
+      ...demoPaper,
+      id: paperId,
+      read_status: payload.readStatus ?? demoPaper.read_status,
+      tags: payload.tags ?? demoPaper.tags,
+      collections: payload.collections ?? demoPaper.collections
+    })),
+    batchUpdatePapers: vi.fn(async (payload: { paperIds: number[]; readStatus?: string; addTags?: string[]; addCollections?: string[] }) => ({
+      requested: payload.paperIds.length,
+      updated: payload.paperIds.length,
+      missing: [],
+      readStatus: payload.readStatus ?? null,
+      addedTags: payload.addTags ?? [],
+      addedCollections: payload.addCollections ?? []
+    })),
+    enrichMetadata: vi.fn(async (paperId: number) => ({
+      paper: { ...demoPaper, id: paperId },
+      appliedFields: ["venue"]
+    })),
+    enrichMetadataBatch: vi.fn(async (paperIds: number[]) => ({
+      total: paperIds.length,
+      updated: paperIds.length,
+      skipped: 0,
+      failed: 0,
+      items: []
+    })),
+    searchDiscovery: vi.fn(async (query: string, source = "arxiv"): Promise<DiscoverySearchResult> => ({
+      query,
+      source,
+      total: 0,
+      results: [],
+      errors: []
+    })),
+    listDiscoveryProfiles: vi.fn(async (): Promise<DiscoveryProfile[]> => [discoveryProfile]),
+    createDiscoveryProfile: vi.fn(async (payload: DiscoveryProfilePayload): Promise<DiscoveryProfile> => ({
+      id: 2,
+      name: payload.name || payload.query,
+      query: payload.query || payload.name || "",
+      source: payload.source || "arxiv",
+      arxivCategory: payload.arxivCategory ?? null,
+      yearFrom: payload.yearFrom ?? null,
+      yearTo: payload.yearTo ?? null,
+      onlyOpenAccess: Boolean(payload.onlyOpenAccess),
+      onlyWithPdf: Boolean(payload.onlyWithPdf),
+      sort: payload.sort || "submitted-desc",
+      lastRefreshedAt: payload.seedCandidates?.length ? "2026-07-07T00:00:00Z" : null,
+      createdAt: "2026-07-07T00:00:00Z",
+      updatedAt: "2026-07-07T00:00:00Z",
+      counts: {
+        total: payload.seedCandidates?.length ?? 0,
+        new: payload.seedCandidates?.length ?? 0,
+        saved: 0,
+        ignored: 0,
+        imported: 0
+      }
+    })),
+    updateDiscoveryProfile: vi.fn(async (profileId: number, payload: DiscoveryProfilePayload): Promise<DiscoveryProfile> => ({
+      ...discoveryProfile,
+      id: profileId,
+      name: payload.name || payload.query,
+      query: payload.query || payload.name || "",
+      source: payload.source || "arxiv",
+      arxivCategory: payload.arxivCategory ?? null,
+      yearFrom: payload.yearFrom ?? null,
+      yearTo: payload.yearTo ?? null,
+      onlyOpenAccess: Boolean(payload.onlyOpenAccess),
+      onlyWithPdf: Boolean(payload.onlyWithPdf),
+      sort: payload.sort || "submitted-desc"
+    })),
+    deleteDiscoveryProfile: vi.fn(async (profileId: number) => ({ deleted: true, id: profileId })),
+    refreshDiscoveryProfile: vi.fn(async (profileId: number): Promise<DiscoveryRefreshResult> => ({
+      profileId,
+      total: 0,
+      newCount: 0,
+      seenCount: 0,
+      updatedCount: 0,
+      candidates: [],
+      errors: [],
+      refreshedAt: "2026-07-07T01:00:00Z"
+    })),
+    refreshAllDiscoveryProfiles: vi.fn(async (): Promise<DiscoveryRefreshAllResult> => ({
+      refreshedProfiles: 1,
+      failedProfiles: 0,
+      newCount: 0,
+      seenCount: 0,
+      updatedCount: 0,
+      profiles: [discoveryProfile],
+      errors: [],
+      refreshedAt: "2026-07-07T01:00:00Z"
+    })),
+    clearDiscoveryProfileCandidates: vi.fn(async (profileId: number, mode = "unkept"): Promise<DiscoveryClearCandidatesResult> => ({
+      profileId,
+      mode,
+      deleted: 1,
+      profile: discoveryProfile
+    })),
+    listDiscoveryCandidates: vi.fn(async (): Promise<DiscoveryCandidatePoolItem[]> => []),
+    updateDiscoveryCandidate: vi.fn(async (candidateId: number, payload: { status?: string; note?: string }): Promise<DiscoveryCandidatePoolItem> => ({
+      id: candidateId,
+      profileId: 1,
+      candidateKey: "arxiv:2606.10001v1",
+      source: "arxiv",
+      title: "Composed Image Retrieval Benchmark",
+      authors: [{ name: "Ada Lovelace", role: "author" }],
+      year: "2026",
+      status: payload.status ?? "new",
+      note: payload.note ?? "",
+      firstSeenAt: "2026-07-07T01:00:00Z",
+      lastSeenAt: "2026-07-07T01:00:00Z",
+      createdAt: "2026-07-07T01:00:00Z",
+      recordUpdatedAt: "2026-07-07T01:00:00Z"
+    })),
     listResearchTopics: vi.fn(async () => [researchTopic]),
     getResearchTopic: vi.fn(async () => researchTopic),
     listKnowledgeChunks: vi.fn(async () => ({
@@ -193,6 +317,24 @@ export function makeApiMock() {
       embedding: { configured: false, pending: 5, failed: 0, chunks: 5, papers: 1, embedded: 0, staleEmbeddings: 0, stale: true, provider: "disabled", model: "", dimension: 0, batchSize: 32, apiKeySet: false, byType: {} }
     })),
     listReportVersions: vi.fn(async () => []),
+    saveAnnotation: vi.fn(async (paperId: number, payload: { text: string; note?: string | null; pageNumber?: number | null; color?: string }) => ({
+      id: 101,
+      paper_id: paperId,
+      file_id: 10,
+      text: payload.text,
+      translation: null,
+      note: payload.note ?? null,
+      page_number: payload.pageNumber ?? 1,
+      color: payload.color ?? "#FFF200",
+      source: "local",
+      created_at: "2026-07-07T00:00:00Z",
+      updated_at: "2026-07-07T00:00:00Z"
+    })),
+    downloadMendeleyFile: vi.fn(async (paperId: number, fileId: number) => ({
+      paper: { ...demoPaper, id: paperId, available_file_count: 1, remote_file_count: 0 },
+      downloadedFile: { id: fileId + 1, sourceFileId: fileId, originalName: "downloaded.pdf", status: "downloaded" as const, pageCount: 5 },
+      knowledge: null
+    })),
     bibtexUrl: () => "http://127.0.0.1:8765/export/bibtex",
     risUrl: () => "http://127.0.0.1:8765/export/ris",
     cslJsonUrl: () => "http://127.0.0.1:8765/export/csl-json",

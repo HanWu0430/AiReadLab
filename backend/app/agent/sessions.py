@@ -299,6 +299,15 @@ def get_session_messages(conn: sqlite3.Connection, session_id: str) -> dict[str,
         "SELECT * FROM agent_action_proposals WHERE session_id = ? ORDER BY created_at ASC",
         (session_id,),
     ).fetchall()
+    papertable_rows = conn.execute(
+        """
+        SELECT id, session_id, message_id, turn_id, name, title, query_meta_json, rows_json, created_at, updated_at
+        FROM agent_papertables
+        WHERE session_id = ?
+        ORDER BY created_at ASC
+        """,
+        (session_id,),
+    ).fetchall()
 
     tools_by_turn: dict[str, list[dict[str, Any]]] = {}
     for tr in tool_rows:
@@ -337,6 +346,26 @@ def get_session_messages(conn: sqlite3.Connection, session_id: str) -> dict[str,
             }
         )
 
+    papertables_by_turn: dict[str, list[dict[str, Any]]] = {}
+    for pr in papertable_rows:
+        pd = row_to_dict(pr)
+        turn_key = str(pd.get("turn_id") or "")
+        rows_data = json_load(pd.get("rows_json"), [])
+        papertables_by_turn.setdefault(turn_key, []).append(
+            {
+                "id": pd["id"],
+                "sessionId": pd["session_id"],
+                "messageId": pd["message_id"],
+                "turnId": pd["turn_id"],
+                "name": pd["name"],
+                "title": pd["title"],
+                "rowCount": len(rows_data) if isinstance(rows_data, list) else 0,
+                "queryMeta": json_load(pd.get("query_meta_json"), {}),
+                "createdAt": pd["created_at"],
+                "updatedAt": pd["updated_at"],
+            }
+        )
+
     messages: list[dict[str, Any]] = []
     for mr in msg_rows:
         md = row_to_dict(mr)
@@ -352,6 +381,8 @@ def get_session_messages(conn: sqlite3.Connection, session_id: str) -> dict[str,
                 "activeSkillId": md["active_skill_id"],
                 "context": json_load(md["context_json"], {}),
                 "citations": json_load(md["citations_json"], []),
+                "suggestions": json_load(md.get("suggestions_json"), []) if role == "assistant" else [],
+                "papertables": papertables_by_turn.get(turn_id, []) if role == "assistant" else [],
                 "provider": md["provider"],
                 "model": md["model"],
                 "status": md["status"],

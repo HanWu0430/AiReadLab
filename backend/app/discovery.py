@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import re
 import xml.etree.ElementTree as ET
 from typing import Any
@@ -33,18 +34,27 @@ async def search_discovery(
     candidates: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
     sources = ["arxiv"] if source == "auto" and arxiv_category and not query else ["arxiv", "openalex", "semantic_scholar", "crossref"] if source == "auto" else [source]
-    for item_source in sources:
+
+    async def _run_source(item_source: str) -> tuple[str, list[dict[str, Any]], str | None]:
         try:
             if item_source == "arxiv":
-                candidates.extend(await _search_arxiv(query, limit, year_from, year_to, arxiv_category, sort))
-            elif item_source == "openalex":
-                candidates.extend(await _search_openalex(query, limit, year_from, year_to))
-            elif item_source == "semantic_scholar":
-                candidates.extend(await _search_semantic_scholar(query, limit, year_from, year_to))
-            elif item_source == "crossref":
-                candidates.extend(await _search_crossref(query, limit, year_from, year_to))
+                return item_source, await _search_arxiv(query, limit, year_from, year_to, arxiv_category, sort), None
+            if item_source == "openalex":
+                return item_source, await _search_openalex(query, limit, year_from, year_to), None
+            if item_source == "semantic_scholar":
+                return item_source, await _search_semantic_scholar(query, limit, year_from, year_to), None
+            if item_source == "crossref":
+                return item_source, await _search_crossref(query, limit, year_from, year_to), None
+            return item_source, [], None
         except Exception as exc:
-            errors.append({"source": item_source, "message": str(exc)})
+            return item_source, [], str(exc)
+
+    source_outcomes = await asyncio.gather(*(_run_source(item_source) for item_source in sources))
+    for item_source, items, err in source_outcomes:
+        if err:
+            errors.append({"source": item_source, "message": err})
+        else:
+            candidates.extend(items)
 
     deduped = _dedupe_candidates(candidates)[:limit]
     if not deduped and errors:

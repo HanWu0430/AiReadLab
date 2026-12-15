@@ -357,6 +357,7 @@ def init_db() -> None:
                 active_skill_id TEXT,
                 context_json TEXT NOT NULL DEFAULT '{}',
                 citations_json TEXT NOT NULL DEFAULT '[]',
+                suggestions_json TEXT NOT NULL DEFAULT '[]',
                 provider TEXT,
                 model TEXT,
                 status TEXT NOT NULL DEFAULT 'completed',
@@ -404,6 +405,24 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_agent_actions_session
             ON agent_action_proposals(session_id, status, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS agent_papertables (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+                message_id INTEGER REFERENCES agent_messages(id) ON DELETE SET NULL,
+                turn_id TEXT,
+                name TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                query_meta_json TEXT NOT NULL DEFAULT '{}',
+                columns_json TEXT NOT NULL DEFAULT '[]',
+                rows_json TEXT NOT NULL DEFAULT '[]',
+                suggestions_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_agent_papertables_session
+            ON agent_papertables(session_id, updated_at DESC);
 
             CREATE TABLE IF NOT EXISTS agent_skill_trust (
                 skill_id TEXT PRIMARY KEY,
@@ -461,6 +480,7 @@ def init_db() -> None:
         _ensure_column(conn, "research_topics", "summary_updated_at", "TEXT")
         _ensure_column(conn, "research_topic_papers", "note", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "agent_sessions", "model_override", "TEXT NOT NULL DEFAULT 'auto'")
+        _ensure_column(conn, "agent_messages", "suggestions_json", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_column(conn, "knowledge_chunks", "page_end", "INTEGER")
         _ensure_column(conn, "knowledge_chunks", "section_title", "TEXT")
         _ensure_column(conn, "knowledge_chunks", "search_text", "TEXT NOT NULL DEFAULT ''")
