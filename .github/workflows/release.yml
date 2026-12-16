@@ -91,6 +91,10 @@ jobs:
           APP_PATH=$(find src-tauri/target/release/bundle/macos -maxdepth 1 -name "*.app" | head -n 1)
           test -n "${APP_PATH}"
           test -x "${APP_PATH}/Contents/Resources/paper-agent-backend/paper-agent-backend"
+          # Seal app resources with a local ad-hoc signature. This does not
+          # establish a verified developer identity or Apple notarization.
+          codesign --force --deep --sign - "${APP_PATH}"
+          codesign --verify --deep --strict "${APP_PATH}"
           mkdir -p dmg-staging release-assets
           ditto "${APP_PATH}" "dmg-staging/$(basename "${APP_PATH}")"
           ln -s /Applications dmg-staging/Applications
