@@ -7,8 +7,7 @@
 .modal-backdrop .settings-modal,
 .modal-backdrop .link-import-modal,
 .settings-exit-confirm-layer .settings-exit-confirm,
-.confirm-layer .confirm-card,
-.workspace-mode-layer .workspace-mode-card {
+.confirm-layer .confirm-card {
   --bg: var(--lg-p-gray-150);
   --surface: var(--lg-p-white);
   --surface-soft: var(--lg-p-gray-50);
@@ -658,8 +657,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Workspace Mode & Knowledge Metrics */
-.settings-modal .workspace-mode-settings,
+/* Knowledge Metrics */
 .settings-modal .knowledge-data-settings {
   border: 1px solid var(--lg-border);
   border-radius: 9px;
@@ -667,53 +665,14 @@
   padding: 12px 14px;
 }
 
-.settings-modal .workspace-mode-settings strong,
 .settings-modal .knowledge-data-settings > div:first-child strong {
   font-size: 13px;
   font-weight: 600;
   color: var(--lg-ink-primary);
 }
 
-.settings-modal .workspace-mode-settings span,
 .settings-modal .knowledge-data-settings > div:first-child span {
   font-size: 12px;
-  color: var(--lg-ink-muted);
-}
-
-.settings-modal .workspace-mode-segmented {
-  background: var(--lg-subtle-bg);
-  padding: 4px;
-  border-radius: 9px;
-  gap: 6px;
-}
-
-.settings-modal .workspace-mode-segmented button {
-  min-height: 68px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--lg-ink-secondary);
-  font-size: 13px;
-  font-weight: 600;
-  padding: 10px 12px;
-  white-space: normal;
-}
-
-.settings-modal .workspace-mode-segmented button:hover:not(.selected) {
-  background: rgba(24, 24, 27, 0.04);
-  color: var(--lg-ink-primary);
-}
-
-.settings-modal .workspace-mode-segmented button.selected {
-  background: var(--lg-surface);
-  border-color: var(--lg-tool-active-fg);
-  color: var(--lg-ink-primary);
-  box-shadow: var(--lg-shadow-tab);
-}
-
-.settings-modal .workspace-mode-segmented small {
-  font-size: 11.5px;
-  font-weight: 400;
   color: var(--lg-ink-muted);
 }
 

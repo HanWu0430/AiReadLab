@@ -157,8 +157,9 @@ export type OnboardingStep = {
   targetId?: string;
   placement?: OnboardingPlacement;
   requiresTab?: OnboardingTabRequirement;
-  requiresPaper?: boolean;
   requiresSettings?: boolean;
+  requiresAgent?: boolean;
+  preview?: "import" | "selection" | "compare" | "ask" | "report";
 };
 
 export type OnboardingStatus = {

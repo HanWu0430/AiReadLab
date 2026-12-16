@@ -31,7 +31,6 @@ KNOWN_TOOL_GROUPS = {
     "topic_propose",
 }
 
-KNOWLEDGE_ONLY_GROUPS = {"knowledge_read", "topic_propose"}
 
 
 @dataclass
@@ -272,9 +271,6 @@ def parse_skill_markdown(
                 tool_groups.append(gs)
     elif raw_groups is not None:
         errors.append("`tool_groups` 必须是列表。")
-
-    if not requires_knowledge and any(g in KNOWLEDGE_ONLY_GROUPS for g in tool_groups):
-        warnings.append("引用了知识库工具组但 `requires_knowledge_mode` 为 false；基础阅读模式下知识库工具会被自动跳过。")
 
     raw_allowed = meta.get("allowed_tools") if "allowed_tools" in meta else meta.get("allowedTools")
     allowed_tools = [str(t).strip() for t in raw_allowed if str(t).strip()] if isinstance(raw_allowed, list) else []

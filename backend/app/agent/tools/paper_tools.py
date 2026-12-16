@@ -441,45 +441,44 @@ async def _handle_search_paper_context(ctx: ToolContext, args: dict[str, Any]) -
         mapped_source = scope_to_source.get(scope, "all")
         try:
             with connect() as conn:
-                if main_app._knowledge_mode_enabled(conn):
-                    main_app._ensure_knowledge_fresh_lightweight(conn, paper_ids=[paper_id])
-                    try:
-                        emb_status = main_app._knowledge_embedding_status(conn, paper_id=paper_id)
-                        if emb_status.get("configured") and (emb_status.get("pending", 0) > 0 or emb_status.get("staleEmbeddings", 0) > 0):
-                            batch_limit = 64 if emb_status.get("provider") in {"local", "ollama"} else 24
-                            await main_app._rebuild_knowledge_embeddings(conn, paper_id=paper_id, limit=batch_limit)
-                    except Exception:
-                        pass
+                main_app._ensure_knowledge_fresh_lightweight(conn, paper_ids=[paper_id])
+                try:
+                    emb_status = main_app._knowledge_embedding_status(conn, paper_id=paper_id)
+                    if emb_status.get("configured") and (emb_status.get("pending", 0) > 0 or emb_status.get("staleEmbeddings", 0) > 0):
+                        batch_limit = 64 if emb_status.get("provider") in {"local", "ollama"} else 24
+                        await main_app._rebuild_knowledge_embeddings(conn, paper_id=paper_id, limit=batch_limit)
+                except Exception:
+                    pass
 
-                    per_q_hybrid: list[list[dict[str, Any]]] = []
-                    is_multi_q = len(search_queries) > 1
-                    for q_text in search_queries:
-                        h_res = await main_app._hybrid_search_knowledge_chunks(
-                            conn,
-                            query=q_text,
-                            paper_id=paper_id,
-                            source_type=mapped_source,
-                            limit=max(limit * 2, 12),
-                            apply_rerank=not is_multi_q,
-                        )
-                        per_q_hybrid.append(h_res.get("items") or [])
-                    if not is_multi_q:
-                        semantic_items = per_q_hybrid[0][:limit]
-                    else:
-                        fused_single = rrf_fuse_multi_query_results(
-                            per_q_hybrid,
-                            source_type=mapped_source,
-                            limit=min(30, max(limit * 3, 20)),
-                            multi_paper=False,
-                        )
-                        semantic_items, _ = await main_app._rerank_knowledge_items(
-                            conn,
-                            query=search_queries[0],
-                            items=fused_single,
-                            source_type=mapped_source,
-                            limit=limit,
-                            multi_paper=False,
-                        )
+                per_q_hybrid: list[list[dict[str, Any]]] = []
+                is_multi_q = len(search_queries) > 1
+                for q_text in search_queries:
+                    h_res = await main_app._hybrid_search_knowledge_chunks(
+                        conn,
+                        query=q_text,
+                        paper_id=paper_id,
+                        source_type=mapped_source,
+                        limit=max(limit * 2, 12),
+                        apply_rerank=not is_multi_q,
+                    )
+                    per_q_hybrid.append(h_res.get("items") or [])
+                if not is_multi_q:
+                    semantic_items = per_q_hybrid[0][:limit]
+                else:
+                    fused_single = rrf_fuse_multi_query_results(
+                        per_q_hybrid,
+                        source_type=mapped_source,
+                        limit=min(30, max(limit * 3, 20)),
+                        multi_paper=False,
+                    )
+                    semantic_items, _ = await main_app._rerank_knowledge_items(
+                        conn,
+                        query=search_queries[0],
+                        items=fused_single,
+                        source_type=mapped_source,
+                        limit=limit,
+                        multi_paper=False,
+                    )
         except Exception:
             semantic_items = []
 
@@ -691,7 +690,7 @@ def register_paper_tools(registry: ToolRegistry) -> None:
             name="search_paper_context",
             group="paper_read",
             label="单篇资料检索",
-            description="在指定论文的元数据、正文、章节、批注、报告中检索匹配片段（知识库模式下自动结合中英跨语言语义向量与 BM25 混合检索）。",
+            description="在指定论文的元数据、正文、章节、批注、报告中检索匹配片段（可结合中英跨语言语义向量与 BM25 混合检索）。",
             parameters={
                 "type": "object",
                 "properties": {

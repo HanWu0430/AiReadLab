@@ -1,207 +1,277 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
+import { ArrowRight, BookOpen, Download, FilePlus2, Highlighter, Sparkles, Wand2, Zap } from "lucide-react";
+import { BRIEF_ONBOARDING_STEPS, DETAILED_ONBOARDING_STEPS } from "../constants";
 import type { OnboardingMode, OnboardingPlacement, OnboardingRunMode, OnboardingStep } from "../ui-types";
+import appIcon from "../../src-tauri/icons/icon.png";
+
+type TargetRect = Pick<DOMRect, "top" | "left" | "width" | "height">;
+
+function useTourTarget(targetId?: string) {
+  const [rect, setRect] = useState<TargetRect | null>(null);
+
+  useLayoutEffect(() => {
+    if (!targetId) {
+      setRect(null);
+      return;
+    }
+    let target: HTMLElement | null = null;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const next = document.querySelector<HTMLElement>(`[data-tour-id="${targetId}"]`);
+      if (next !== target) {
+        resize.disconnect();
+        target = next;
+        if (target) {
+          target.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+          resize.observe(target);
+        }
+      }
+      if (!target) {
+        setRect(null);
+        return;
+      }
+      const { top, left, width, height } = target.getBoundingClientRect();
+      setRect((prev) => {
+        if (!width || !height) return null;
+        if (prev && prev.top === top && prev.left === left && prev.width === width && prev.height === height) return prev;
+        return { top, left, width, height };
+      });
+    };
+    const schedule = () => {
+      if (!frame) frame = window.requestAnimationFrame(measure);
+    };
+    // Settings, discovery subviews and the reader mount after the step changes.
+    const resize = new ResizeObserver(schedule);
+    const mutations = new MutationObserver(schedule);
+    mutations.observe(document.body, { childList: true, subtree: true });
+    window.addEventListener("animationend", schedule, true);
+    window.addEventListener("transitionend", schedule, true);
+    window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", schedule, true);
+    measure();
+    return () => {
+      resize.disconnect();
+      mutations.disconnect();
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("animationend", schedule, true);
+      window.removeEventListener("transitionend", schedule, true);
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", schedule, true);
+    };
+  }, [targetId]);
+
+  return rect;
+}
+
+const examplePrompts = {
+  compare: "/compare 对比这个集合中各篇论文的数据集和评价指标，标出来源。",
+  ask: "这一页的消融实验说明了什么？请引用表格中的数据。",
+  report: "/notes 把我的批注整理成阅读报告草稿，单列还需要验证的问题。"
+};
+
+function ZoomPreview({ kind }: { kind: NonNullable<OnboardingStep["preview"]> }) {
+  return (
+    <div className="onboarding-zoom-preview">
+      {kind === "import" ? (
+        <>
+          <span><FilePlus2 size={14} />导入元数据</span>
+          <span className="preview-active"><Download size={14} />导入+PDF</span>
+        </>
+      ) : kind === "selection" ? (
+        <>
+          <span><Wand2 size={14} />翻译</span>
+          <span className="preview-active"><Highlighter size={14} />翻译并保存</span>
+        </>
+      ) : (
+        <div className="onboarding-prompt"><Sparkles size={15} /><span>{examplePrompts[kind]}</span></div>
+      )}
+    </div>
+  );
+}
 
 export function OnboardingTour({
   mode,
-  knowledgeModeEnabled = true,
   steps,
   stepIndex,
+  paperAction,
+  onDiscover,
+  onConfigure,
   onStart,
   onSkip,
   onNext,
   onPrevious
 }: {
   mode: OnboardingMode;
-  knowledgeModeEnabled?: boolean;
   steps: OnboardingStep[];
   stepIndex: number;
+  paperAction?: string;
+  onDiscover?: () => void;
+  onConfigure?: () => void;
   onStart: (mode: OnboardingRunMode) => void;
   onSkip: () => void;
   onNext: () => void;
   onPrevious: () => void;
 }) {
   const step = mode === "brief" || mode === "detailed" ? steps[stepIndex] : null;
-  const [targetRect, setTargetRect] = useState<{ top: number; left: number; width: number; height: number } | null>(null);
-  const [targetMissing, setTargetMissing] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const card = useRef<HTMLElement>(null);
+  const [cardHeight, setCardHeight] = useState(260);
+  const targetRect = useTourTarget(onDiscover ? "library-add" : step?.targetId);
+  const visible = mode === "intro" || Boolean(step);
+
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    if (!element) return;
+    if (element.showModal) element.showModal();
+    else element.open = true;
+    return () => element.close?.();
+  }, [visible]);
+
+  useLayoutEffect(() => {
+    const element = card.current;
+    if (!element) return;
+    element.scrollTop = 0;
+    const measure = () => setCardHeight(element.scrollHeight + 2);
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    measure();
+    return () => observer.disconnect();
+  }, [step]);
 
   useEffect(() => {
-    if (!step?.targetId || typeof window === "undefined") {
-      setTargetRect(null);
-      setTargetMissing(false);
-      return;
-    }
-    let cancelled = false;
-    const updateTarget = (scrollIntoView = false) => {
-      const target = document.querySelector<HTMLElement>(`[data-tour-id="${step.targetId}"]`);
-      if (!target) {
-        if (!cancelled) {
-          setTargetRect(null);
-          setTargetMissing(true);
-        }
-        return;
-      }
-      if (scrollIntoView) {
-        target.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
-      }
-      const rect = target.getBoundingClientRect();
-      if (!cancelled) {
-        setTargetMissing(false);
-        setTargetRect({
-          top: rect.top,
-          left: rect.left,
-          width: rect.width,
-          height: rect.height
-        });
-      }
-    };
-    const first = window.setTimeout(() => updateTarget(true), 80);
-    const second = window.setTimeout(() => updateTarget(false), 360);
-    const handleViewportChange = () => updateTarget(false);
-    window.addEventListener("resize", handleViewportChange);
-    window.addEventListener("scroll", handleViewportChange, true);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(first);
-      window.clearTimeout(second);
-      window.removeEventListener("resize", handleViewportChange);
-      window.removeEventListener("scroll", handleViewportChange, true);
-    };
-  }, [step?.id, step?.targetId]);
-
-  useEffect(() => {
-    if (!mode || mode === "intro") {
-      return;
-    }
+    if (!mode) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onSkip();
-      } else if (event.key === "ArrowRight") {
-        event.preventDefault();
-        onNext();
-      } else if (event.key === "ArrowLeft") {
-        event.preventDefault();
-        onPrevious();
-      }
+      if (event.key === "Escape") onSkip();
+      else if (step && event.key === "ArrowRight") onNext();
+      else if (step && event.key === "ArrowLeft") onPrevious();
+      else return;
+      event.preventDefault();
+      event.stopPropagation();
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [mode, onNext, onPrevious, onSkip]);
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [mode, step, onNext, onPrevious, onSkip]);
 
-  if (!mode) {
-    return null;
-  }
-
-  if (mode === "intro") {
-    return (
-      <div className="onboarding-layer onboarding-intro-layer" role="dialog" aria-modal="true" aria-label="新手指引">
-        <section className="onboarding-welcome-card">
-          <div className="onboarding-welcome-heading">
-            <span>欢迎使用</span>
-            <h2>艾瑞德新手指引</h2>
-            <p>{knowledgeModeEnabled ? "这个平台覆盖文献导入、PDF 精读、批注翻译、AI 问答、知识库、外部发现和研究主题。你可以选择完整了解，也可以只看最常用流程。" : "基础阅读模式覆盖文献导入、外部发现、PDF 精读、批注翻译、单篇问答和阅读报告。你可以选择完整了解，也可以只看最常用流程。"}</p>
-          </div>
-          <div className="onboarding-choice-grid">
-            <button className="onboarding-choice-card primary" type="button" onClick={() => onStart("detailed")}>
-              <strong>详细版</strong>
-              <span>{knowledgeModeEnabled ? "完整介绍平台功能，包含发现、研究主题、设置、知识库、阅读器和报告。" : "完整介绍基础阅读模式，包含发现、文献管理、设置、阅读器、问答和报告。"}</span>
-            </button>
-            <button className="onboarding-choice-card" type="button" onClick={() => onStart("brief")}>
-              <strong>简短版</strong>
-              <span>只介绍最高频流程：导入文献、筛选、打开阅读、翻译批注、问答和设置。</span>
-            </button>
-            <button className="onboarding-choice-card quiet" type="button" onClick={onSkip}>
-              <strong>跳过指引</strong>
-              <span>直接进入工作台；后续可在设置中重新播放新手指引。</span>
-            </button>
-          </div>
-        </section>
-      </div>
-    );
-  }
-
-  if (!step) {
-    return null;
-  }
+  if (!visible) return null;
 
   const total = steps.length;
-  const isLast = stepIndex >= total - 1;
-  const cardStyle = onboardingCardStyle(targetRect, step.placement ?? "bottom");
-  const highlightStyle = targetRect
-    ? {
-        top: targetRect.top - 7,
-        left: targetRect.left - 7,
-        width: targetRect.width + 14,
-        height: targetRect.height + 14
-      }
-    : undefined;
-  const progress = Math.round(((stepIndex + 1) / total) * 100);
-
+  const isLast = stepIndex === total - 1;
+  const progress = step ? ((stepIndex + 1) / total) * 100 : 0;
   return (
-    <div className="onboarding-layer" role="dialog" aria-modal="true" aria-label="新手指引步骤">
-      {!targetRect && <div className="onboarding-center-scrim" aria-hidden="true" />}
-      {highlightStyle && <div className="onboarding-highlight" style={highlightStyle} aria-hidden="true" />}
-      <section className={`onboarding-card ${targetRect ? "" : "centered"}`} style={cardStyle}>
-        <div className="onboarding-step-meta">
-          <span>{mode === "detailed" ? "详细版" : "简短版"}</span>
-          <span>
-            {stepIndex + 1} / {total}
-          </span>
-        </div>
-        <h2>{step.title}</h2>
-        <p>{step.body}</p>
-        {targetMissing && step.targetId && (
-          <small className="onboarding-missing-note">
-            当前区域暂时不可见，可能需要先导入或打开论文；你仍然可以继续下一步。
-          </small>
-        )}
-        <div className="onboarding-progress" aria-hidden="true">
-          <span style={{ width: `${progress}%` }} />
-        </div>
-        <footer className="onboarding-actions">
-          <button type="button" onClick={onSkip}>
-            跳过
-          </button>
-          <div>
-            <button type="button" onClick={onPrevious} disabled={stepIndex === 0}>
-              上一步
+    <dialog
+      ref={dialog}
+      className={`onboarding-layer${step ? "" : " onboarding-intro-layer"}`}
+      aria-modal="true"
+      aria-label={step ? "新手指引步骤" : "新手指引"}
+      onCancel={(event) => {
+        event.preventDefault();
+        onSkip();
+      }}
+    >
+      {!step ? (
+        <section className="onboarding-welcome-card">
+          <img src={appIcon} width="44" height="44" alt="" />
+          <h2>艾瑞德新手指引</h2>
+          <p>从找到第一篇论文开始，一起试试 AI 精读。</p>
+          <div className="onboarding-choice-grid">
+            <button className="onboarding-choice-card" type="button" onClick={() => onStart("brief")}>
+              <span className="onboarding-choice-title"><Zap size={16} />快速版<small>{BRIEF_ONBOARDING_STEPS.length} 步</small></span>
+              <span>检索和导入论文，接入 AI，跟着 PDF 学习翻译、提问和整理报告。</span>
+              <strong>快速上手 <ArrowRight size={14} /></strong>
             </button>
-            <button className="primary-action" type="button" onClick={onNext}>
-              {isLast ? "完成" : "下一步"}
+            <button className="onboarding-choice-card" type="button" onClick={() => onStart("detailed")}>
+              <span className="onboarding-choice-title"><BookOpen size={16} />完整版<small>{DETAILED_ONBOARDING_STEPS.length} 步</small></span>
+              <span>在精读基础上，继续了解方向订阅、文献同步、模型路由和跨论文对比。</span>
+              <strong>完整体验 <ArrowRight size={14} /></strong>
             </button>
           </div>
-        </footer>
-      </section>
-    </div>
+          <footer>
+            <small>在「设置 → 基础设置 → 界面偏好」可重新播放。</small>
+            <button type="button" onClick={onSkip}>跳过指引</button>
+          </footer>
+        </section>
+      ) : (
+        <>
+          {targetRect ? (
+            <div
+              className="onboarding-highlight"
+              style={{
+                top: targetRect.top - 5,
+                left: targetRect.left - 5,
+                width: targetRect.width + 10,
+                height: targetRect.height + 10
+              }}
+              aria-hidden="true"
+            >
+              <span className="onboarding-hotspot" />
+            </div>
+          ) : <div className="onboarding-center-scrim" aria-hidden="true" />}
+          <section
+            className={`onboarding-card${targetRect && step.placement !== "center" ? "" : " centered"}`}
+            ref={card}
+            style={onboardingCardStyle(targetRect, step.placement ?? "bottom", cardHeight)}
+          >
+            <div className="onboarding-step-meta">
+              <span>{mode === "detailed" ? "完整版" : "快速版"}</span>
+              <span>{stepIndex + 1} / {total}</span>
+            </div>
+            <div aria-live="polite">
+              <h2>{onDiscover ? "现在添加第一篇论文" : step.title}</h2>
+              <p>{onDiscover ? "去「发现」搜索论文并选择「导入+PDF」，或者从电脑里选一份 PDF 文件。" : step.body}</p>
+              {step.preview && <ZoomPreview key={step.id} kind={step.preview} />}
+              {paperAction && <p className="onboarding-resume-note">指引会在这里暂停，打开论文后自动继续。</p>}
+            </div>
+            <div className="onboarding-progress" aria-hidden="true">
+              <span style={{ width: `${progress}%` }} />
+            </div>
+            <footer>
+              <button type="button" onClick={onSkip}>跳过</button>
+              <button type="button" onClick={onPrevious} disabled={stepIndex === 0}>上一步</button>
+              {onDiscover && <button type="button" onClick={onDiscover}>去检索</button>}
+              {onConfigure && <button type="button" onClick={onConfigure}>现在配置</button>}
+              <button className="onboarding-next" type="button" onClick={onNext}>
+                {paperAction ?? (isLast ? "完成" : "下一步")}
+              </button>
+            </footer>
+          </section>
+        </>
+      )}
+    </dialog>
   );
 }
 
 export function onboardingCardStyle(
-  rect: { top: number; left: number; width: number; height: number } | null,
-  placement: OnboardingPlacement
+  rect: TargetRect | null,
+  placement: OnboardingPlacement,
+  height = 260
 ): CSSProperties {
-  if (!rect || typeof window === "undefined" || placement === "center") {
-    return {};
+  if (!rect || placement === "center") return {};
+  const margin = 16;
+  const gap = 18;
+  const sideSpace = Math.max(rect.left, window.innerWidth - rect.left - rect.width) - gap - margin;
+  const fitBeside = (placement === "left" || placement === "right") && sideSpace >= 260;
+  const width = Math.min(380, fitBeside ? sideSpace : window.innerWidth - 2 * margin);
+  const maxLeft = window.innerWidth - width - margin;
+  const maxTop = window.innerHeight - height - margin;
+  const clamp = (value: number, max: number) => Math.max(margin, Math.min(value, max));
+  const centerX = clamp(rect.left + (rect.width - width) / 2, maxLeft);
+  const centerY = clamp(rect.top + (rect.height - height) / 2, maxTop);
+  const positions = {
+    right: { left: rect.left + rect.width + gap, top: centerY },
+    left: { left: rect.left - width - gap, top: centerY },
+    bottom: { left: centerX, top: rect.top + rect.height + gap },
+    top: { left: centerX, top: rect.top - height - gap }
+  };
+  const candidates = [positions[placement], positions.bottom, positions.top, positions.right, positions.left];
+  const best = candidates.find(({ left, top }) => left >= margin && left <= maxLeft && top >= margin && top <= maxTop);
+  if (best) return { width, ...best };
+  const above = rect.top - margin - gap;
+  const below = window.innerHeight - rect.top - rect.height - margin - gap;
+  const maxHeight = Math.max(above, below);
+  if (maxHeight >= 200) {
+    return { width, left: centerX, top: above > below ? margin : positions.bottom.top, maxHeight };
   }
-  const width = Math.min(380, window.innerWidth - 32);
-  const gap = 16;
-  const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
-  const centeredLeft = clamp(rect.left + rect.width / 2 - width / 2, 16, window.innerWidth - width - 16);
-  const centeredTop = clamp(rect.top + rect.height / 2 - 140, 16, window.innerHeight - 300);
-  if (placement === "right") {
-    const right = rect.left + rect.width;
-    const left = right + gap + width <= window.innerWidth ? right + gap : centeredLeft;
-    return { width, left, top: centeredTop };
-  }
-  if (placement === "left") {
-    const left = rect.left - gap - width >= 0 ? rect.left - gap - width : centeredLeft;
-    return { width, left, top: centeredTop };
-  }
-  if (placement === "top") {
-    const top = rect.top - gap - 250 >= 0 ? rect.top - gap - 250 : rect.top + rect.height + gap;
-    return { width, left: centeredLeft, top: clamp(top, 16, window.innerHeight - 300) };
-  }
-  const top = rect.top + rect.height + gap + 260 <= window.innerHeight ? rect.top + rect.height + gap : rect.top - gap - 250;
-  return { width, left: centeredLeft, top: clamp(top, 16, window.innerHeight - 300) };
+  return { width, left: clamp(positions[placement].left, maxLeft), top: clamp(positions[placement].top, maxTop) };
 }

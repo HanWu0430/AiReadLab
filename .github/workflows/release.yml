@@ -31,20 +31,22 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Resolve release version
         id: meta
         shell: bash
         run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="${RELEASE_TAG:-v${VERSION}}"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
-          elif [[ -n "${{ github.event.inputs.tag }}" ]]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            PKG_VER=$(node -p "require('./package.json').version")
-            TAG="v${PKG_VER}"
           fi
+          test "${TAG}" = "v${VERSION}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
 
       - uses: actions/setup-python@v5
         with:
@@ -62,11 +64,17 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install Node dependencies
         run: npm ci
+
+      - name: Verify frontend and backend
+        shell: bash
+        run: |
+          npm run verify
+          python -m pytest backend/tests -q
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -78,6 +86,7 @@ jobs:
         if: matrix.platform == 'macos-arm64'
         shell: bash
         run: |
+          test "$(uname -m)" = "arm64"
           npm run tauri:build -- --bundles app
           APP_PATH=$(find src-tauri/target/release/bundle/macos -maxdepth 1 -name "*.app" | head -n 1)
           test -n "${APP_PATH}"
@@ -98,6 +107,7 @@ jobs:
         shell: pwsh
         run: |
           npm run tauri:build -- --bundles nsis
+          if ($LASTEXITCODE -ne 0) { throw "Tauri build failed" }
           $installer = Get-ChildItem -Path "src-tauri\target\release\bundle\nsis" -Filter "*-setup.exe" | Select-Object -First 1
           if (-not $installer) {
             throw "NSIS installer not found in src-tauri\target\release\bundle\nsis"
@@ -120,20 +130,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Resolve release tag
         id: meta
         shell: bash
         run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="${RELEASE_TAG:-v${VERSION}}"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
-          elif [[ -n "${{ github.event.inputs.tag }}" ]]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            PKG_VER=$(node -p "require('./package.json').version")
-            TAG="v${PKG_VER}"
           fi
+          test "${TAG}" = "v${VERSION}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
 
       - name: Download built installers
         uses: actions/download-artifact@v4
@@ -146,42 +158,18 @@ jobs:
         shell: bash
         run: |
           cd release-assets
-          sha256sum * > SHA256SUMS.txt
+          test -s "AiReadLab-${{ steps.meta.outputs.tag }}-macOS-AppleSilicon.dmg"
+          test -s "AiReadLab-${{ steps.meta.outputs.tag }}-Windows-x64-setup.exe"
+          sha256sum *.dmg *.exe > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Write release notes
         shell: bash
         run: |
-          cat << 'EOF' > release-notes.md
-          ## 📦 下载安装包 / Download Installers
-
-          内置独立 Python 后端，下载后可直接安装使用，无需配置 Python 或 Node.js 环境。
-
-          | 平台 / Platform | 安装包 / Asset | 安装方式 / How to Install |
-          | --- | --- | --- |
-          | **macOS (Apple Silicon / M1–M4)** | `AiReadLab-${{ steps.meta.outputs.tag }}-macOS-AppleSilicon.dmg` | 打开 DMG，将 **艾瑞德** 拖入「应用程序」 |
-          | **Windows (x64)** | `AiReadLab-${{ steps.meta.outputs.tag }}-Windows-x64-setup.exe` | 双击安装向导完成安装（支持简体中文 / 英文） |
-
-          > [!NOTE]
-          > **首次打开安全提示说明（开源项目暂未购买商业代码签名证书）**：
-          > - **macOS**：如提示“无法验证开发者”或“已损坏，无法打开”，请在终端执行一次：
-          >   ```bash
-          >   xattr -cr /Applications/艾瑞德.app
-          >   ```
-          >   或在「系统设置 → 隐私与安全性」中点击“仍要打开”。
-          > - **Windows**：如弹出 Microsoft Defender SmartScreen 保护窗口，点击 **「更多信息」→「仍要运行」** 即可。
-
-          ---
-
-          ## ✨ 本版本亮点 / Highlights
-
-          - **KaTeX 数学公式渲染**：AI Agent 回答、预读卡片与阅读报告全面支持行内与块级 LaTeX 公式。
-          - **RAG 引擎 Phase 1–3 升级**：精确页码切块、中英文与 PDF 目录章节识别、RRF 混合检索、单篇跨语言深搜与上下文扩展、独立 Reranker 服务配置与连通性测试。
-          - **五大学术斜杠指令**：内置 `/digest`、`/deepread`、`/notes`、`/compare`、`/scout`，配合写操作确认卡片与自定义 Skill（含 SHA-256 源码防篡改校验）。
-          - **跨平台桌面打包**：macOS & Windows 独立安装包开箱即用，Windows 后台无黑框静默拉起本地后端。
-
-          详细更新记录请查看 [CHANGELOG.md](https://github.com/HanWu0430/AiReadLab/blob/main/CHANGELOG.md)。
-          EOF
+          NOTES="docs/releases/${{ steps.meta.outputs.tag }}.md"
+          test -s "${NOTES}"
+          cp "${NOTES}" release-notes.md
 
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2

@@ -1,138 +1,121 @@
 <div align="center">
-  <img src="src-tauri/icons/128x128@2x.png" width="112" alt="AiReadLab Logo" />
-
+  <img src="src-tauri/icons/128x128@2x.png" width="96" alt="AiReadLab icon" />
   <h1>AiReadLab · 艾瑞德</h1>
-
-  <p><strong>A local-first desktop workbench uniting paper discovery, library management, deep PDF reading, and AI research workflows.</strong></p>
-
+  <p><strong>Discover papers, read deeply, and build your research output.</strong></p>
+  <p>A local-first desktop workspace for paper discovery, library management, PDF reading, and AI-assisted research.</p>
+  <p><a href="README.md">简体中文</a> · <strong>English</strong></p>
   <p>
-    Built for graduate students, researchers, and heavy paper readers — from discovering a paper to preserving searchable, traceable research insights.
-  </p>
-
-  <p>
-    <a href="README.md">简体中文</a> · <strong>English</strong>
-  </p>
-
-  <p>
-    <img src="https://img.shields.io/badge/status-active%20development-F59E0B" alt="Development status" />
-    <img src="https://img.shields.io/badge/version-0.2.0-2563EB" alt="Version 0.2.0" />
-    <a href="https://github.com/HanWu0430/AiReadLab/actions/workflows/ci.yml">
-      <img src="https://github.com/HanWu0430/AiReadLab/actions/workflows/ci.yml/badge.svg" alt="CI" />
-    </a>
-    <img src="https://img.shields.io/badge/React-18-149ECA?logo=react&logoColor=white" alt="React 18" />
-    <img src="https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white" alt="Tauri 2" />
-    <img src="https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white" alt="FastAPI" />
-    <a href="LICENSE">
-      <img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0 License" />
-    </a>
-  </p>
-
-  <p>
-    <a href="#-why-aireadlab">Why AiReadLab</a> ·
-    <a href="#-dual-workspace-modes">Workspace Modes</a> ·
-    <a href="#-feature-overview">Features</a> ·
-    <a href="#-quick-start">Quick Start</a> ·
-    <a href="#-contributing">Contributing</a>
+    <a href="https://github.com/HanWu0430/AiReadLab/releases/latest"><img src="https://img.shields.io/github/v/release/HanWu0430/AiReadLab?color=2563eb" alt="Latest release" /></a>
+    <a href="https://github.com/HanWu0430/AiReadLab/actions/workflows/ci.yml"><img src="https://github.com/HanWu0430/AiReadLab/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0" /></a>
   </p>
 </div>
 
+## Download
+
+Get **v0.3.0** from [GitHub Releases](https://github.com/HanWu0430/AiReadLab/releases/latest). Installers include the Python backend. Python, Node.js, and Rust are unnecessary for normal use.
+
+| Platform | Asset | Installation |
+| --- | --- | --- |
+| macOS, Apple Silicon / M-series | [AiReadLab-v0.3.0-macOS-AppleSilicon.dmg](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.0/AiReadLab-v0.3.0-macOS-AppleSilicon.dmg) | Open the DMG and drag 艾瑞德 into Applications |
+| Windows, x64 | [AiReadLab-v0.3.0-Windows-x64-setup.exe](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.0/AiReadLab-v0.3.0-Windows-x64-setup.exe) | Run the installer |
+| Integrity checks | [SHA256SUMS.txt](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.0/SHA256SUMS.txt) | Compare the downloaded file's SHA-256 hash |
+
+Prebuilt packages currently cover these two platforms. Intel Mac, Windows ARM, and Linux packages are unavailable.
+
 > [!IMPORTANT]
-> **AiReadLab v0.2.0 desktop installers (macOS Apple Silicon & Windows x64) are now available** on [GitHub Releases](https://github.com/HanWu0430/AiReadLab/releases/latest) with the Python backend bundled as a self-contained sidecar — no Python or Node.js setup required. Note: the desktop UI is currently in Simplified Chinese; code signing/notarization is not yet enabled (see first-launch notes below).
+> Installers lack commercial code signatures. The macOS package is also unnotarized. Download from this repository's Releases and verify checksums.
+>
+> On **macOS**, check System Settings → Privacy & Security for Open Anyway. If opening is still blocked after confirming the source and checksum, remove the quarantine attribute for this app only.
+> ```bash
+> xattr -dr com.apple.quarantine "/Applications/艾瑞德.app"
+> ```
+> On **Windows**, verify the source and checksum before choosing More info → Run anyway in SmartScreen, if appropriate. Follow your administrator's policies on managed computers.
 
-## 💡 Why AiReadLab
+## Screenshots
 
-Turning a paper into durable research knowledge usually means bouncing across search portals, reference managers, PDF viewers, translation tools, AI chat windows, and note-taking apps — losing context and traceability at every jump.
+Captured from the current application with a separate, fictional demo library. Screenshots contain no private papers, API keys, or real AI-generated results.
 
-**AiReadLab** connects the entire loop inside a single local-first desktop workbench:
+### Library
 
-1. Discover papers across multiple scholarly APIs or sync existing libraries from Zotero / Mendeley / local files.
-2. Manage PDF health, metadata, tags, collections, and reading progress in one workspace.
-3. Deep-read papers with an integrated WebAssembly PDF viewer supporting highlights, streaming translation, citation jumping, and structured text/section extraction.
-4. Summon the floating AI Research Agent with multi-provider routing and extensible Skills for guided reading, note organization, and report drafting.
-5. Opt into the Knowledge Base mode whenever you need cross-paper semantic search, library-wide Q&A, and topic workspaces.
+![Library and paper details](docs/screenshots/library.png)
 
-## ✨ Highlights
+### PDF reader and AI assistant
 
-| Highlight | What It Solves |
+![PDF reader and AI assistant](docs/screenshots/reader-agent.png)
+
+### Discovery
+
+![Paper discovery and candidate pool](docs/screenshots/discovery.png)
+
+## Features
+
+| Workflow | Capabilities |
 | --- | --- |
-| 🧭 Dual Workspace Modes | Switch seamlessly between *Basic Reading* and *Knowledge Base Research* without deleting papers, notes, or indexes |
-| 🔎 Discovery-to-Reading Loop | Search arXiv, OpenAlex, Semantic Scholar, and Crossref with deduplication, curation, PDF download, and parsing |
-| 📚 Multi-Source Library | Local PDFs, DOI/arXiv, BibTeX/RIS/CSL JSON, read-only Zotero SQLite sync, and Mendeley cache/OAuth sync |
-| 📖 Deep PDF Reading | Powered by `@embedpdf/engine` (WASM): multi-tab reader, outlines, thumbnails, bookmarks, search, highlights, streaming translation & citation jumps |
-| 🤖 AI Agent & Provider Hub | Floating Agent drawer with tool calling and multi-provider routing (`fast / balanced / reasoning` tiers + automatic fallback) |
-| 🧩 Extensible Skill System | Built-in academic slash skills (`/digest`, `/deepread`, `/notes`, `/compare`, `/scout`) plus importable custom Skills with SHA-256 code-fingerprint trust review |
-| 🧠 Optional Knowledge Base | Page-exact chunking, RRF hybrid retrieval, independent Embedding & Reranker settings, cross-lingual search, library Q&A, and Research Topics |
-| 🏠 Local-First | SQLite database, PDFs, annotations, reports, and indexes live on your machine by default |
+| Discover | arXiv, OpenAlex, Semantic Scholar, Crossref, saved topics, candidate curation, deduplication, PDF download and import |
+| Organize | Local PDF, DOI / arXiv, BibTeX, RIS, CSL JSON, collections, tags, reading status and file health |
+| Sync | Read-only Zotero SQLite sync, Mendeley cache import, optional Mendeley OAuth cloud sync |
+| Read | EmbedPDF / WASM, multiple paper tabs, outline, thumbnails, bookmarks, search, highlights, selection translation and citation navigation |
+| Research with AI | Dockable assistant, sessions, streamed replies, tool calls, evidence references and confirmation cards for write actions |
+| Choose models | Multiple providers, connectivity tests, `fast / balanced / reasoning` routing and fallbacks, OpenAI-compatible APIs and Ollama |
+| Extend | Academic Skills, external Skill import, script source review and SHA-256 trust verification |
+| Write | Pre-read cards, Markdown reports, LaTeX rendering, templates, report history and export |
+| Compare papers | Collection/tag-scoped research, optional embeddings, hybrid retrieval and reranking |
 
-## 🧭 Dual Workspace Modes
+| Command | Purpose |
+| --- | --- |
+| `/digest` | Summarize the research question, approach and findings |
+| `/deepread` | Examine methods, experiments and limitations |
+| `/notes` | Organize annotations and reading notes |
+| `/compare` | Compare multiple papers in a structured matrix |
+| `/scout` | Find related work with local deduplication and external search |
 
-| Capability | Basic Reading | Knowledge Base Research |
-| --- | :---: | :---: |
-| Paper discovery & candidate pool | ✅ | ✅ |
-| PDF, DOI, arXiv, BibTeX/RIS/CSL JSON import | ✅ | ✅ |
-| Zotero / Mendeley read-only sync | ✅ | ✅ |
-| EmbedPDF reading, search, outline, bookmarks & highlights | ✅ | ✅ |
-| Streaming translation, AI Agent drawer, Provider Hub & Skills | ✅ | ✅ |
-| Pre-read cards, reading reports & version history | ✅ | ✅ |
-| Cross-paper knowledge search |  | ✅ |
-| Knowledge chunks & Embedding vector index |  | ✅ |
-| Semantic/hybrid retrieval & library-wide Q&A |  | ✅ |
-| Research Topic workspace |  | ✅ |
+## First use
 
-## 🧩 Feature Overview
+1. Open the app and follow the quick or full onboarding guide.
+2. Import papers through 文献库 → 添加文献, or search through 发现.
+3. Configure your provider, model and API key in settings to use AI. Ollama requires a separately installed, running local service.
+4. Open a paper, annotate it, ask the assistant questions, and organize findings in a report.
+5. Filter the library by collection or tag and use `/compare` for multi-paper research.
 
-- **Paper Discovery**: Query **arXiv, OpenAlex, Semantic Scholar, and Crossref**, save research tracks, curate candidate pools (star/ignore/batch import), detect duplicates against your local library, and export to Markdown/CSV.
-- **Library Management**: Import local PDFs or metadata (`BibTeX`, `RIS`, `CSL JSON`, DOI/arXiv links), sync Zotero (read-only SQLite) and Mendeley (local cache or official OAuth API), track file health, enrich metadata, infer titles from PDFs, and export libraries or full single-paper Markdown archives.
-- **Deep PDF Reader (`@embedpdf/engine`)**: Multi-tab reading, continuous & single-page layouts, wheel zoom, rotation, outline/thumbnails/bookmarks/search, fluorescent highlight palette, quick selection action bar, streaming translation, and citation jumping.
-- **AI Agent, Provider Hub & Custom Skills**:
-  - Floating Agent drawer with persistent sessions, streaming responses, page-cited evidence retrieval, and confirmation cards for write actions.
-  - **Provider Hub** with presets for OpenAI, DeepSeek, Qwen (DashScope), Zhipu GLM, Moonshot/Kimi, SiliconFlow, custom OpenAI-compatible gateways, and local Ollama, supporting tier-based routing (`fast`, `balanced`, `reasoning`) and fallback.
-  - Built-in skills (`/digest`, `/deepread`, `/notes`) and importable custom Skills with optional local script tools (`python`, `sh`, `node`, `executable`) protected by explicit source review and pre-execution SHA-256 verification.
-- **Pre-read Cards & Reading Reports**: Customizable Markdown templates, pre-flight variable/evidence validation, version history, restore, and final draft locking.
-- **Optional Knowledge Base**: Traceable chunking, independent Embedding configuration (triggered explicitly by the user), hybrid search, library-wide Q&A progress indicator, and scoped Research Topics.
+Replay onboarding from 设置 → 基础设置 → 界面偏好. AI, translation, embeddings and cloud sync require their respective services. Provider fees may apply. PDF reading and library organization work independently.
 
-## 🏗️ Architecture
+## New in v0.3.0
 
-| Layer | Stack | Responsibility |
-| --- | --- | --- |
-| Frontend | React 18, TypeScript, Vite, `@embedpdf/engine`, `@embedpdf/react`, Lucide | Workspace UI, PDF reader, Agent drawer, Provider Hub, Skill manager |
-| Desktop | Tauri 2, Rust | Native window shell & managed Python sidecar lifecycle |
-| Backend | FastAPI, httpx, PyMuPDF, PyYAML | Local REST/SSE API, PDF parsing, sync, AI Agent & retrieval orchestration |
-| Storage | SQLite, local filesystem | Library metadata, annotations, reports, sessions, chunks, vectors & PDFs |
-| Testing | Vitest, Testing Library, pytest | Frontend smoke/component tests & backend API integration tests |
+- Unified library, discovery and reading workflow, with the initial dual-mode selection removed.
+- Updated assistant layout, docking, composer controls and command guidance.
+- Reorganized settings and onboarding that continues inside the reader.
+- Refined PaperTable AI literature search, discovery and Markdown / math presentation.
+- Isolated recording profiles, configurable backend ports and improved process management, preserving existing data locations.
 
-## 🚀 Quick Start
+See [CHANGELOG.md](CHANGELOG.md) for release history.
 
-### Option 1: Download Desktop Installers (Recommended)
+## Data and privacy
 
-Download the standalone installer for your OS from **[GitHub Releases](https://github.com/HanWu0430/AiReadLab/releases/latest)** (the Python backend is bundled inside — no Python or Node.js required):
+| System | Default data directory |
+| --- | --- |
+| macOS / Linux | `~/.paper_read_agent` |
+| Windows | `%APPDATA%\PaperReadAgent` |
 
-| Platform | Asset | Notes |
-| --- | --- | --- |
-| **macOS (Apple Silicon)** | `AiReadLab-v*-macOS-AppleSilicon.dmg` | Open the DMG and drag **艾瑞德** into Applications |
-| **Windows (x64)** | `AiReadLab-v*-Windows-x64-setup.exe` | Run the setup wizard (Simplified Chinese / English) |
+Override with `PAPER_AGENT_DATA_DIR`. Close the application and back up the entire directory before upgrades.
 
-> [!TIP]
-> **First-launch notes (unsigned open-source build)**:
-> - **macOS**: If Gatekeeper warns the app is damaged or from an unidentified developer, run once in Terminal:
->   ```bash
->   xattr -cr /Applications/艾瑞德.app
->   ```
-> - **Windows**: If SmartScreen prompts, click **More info → Run anyway**.
+- Papers, PDFs, annotations, reports, sessions and indexes are stored locally.
+- API keys and OAuth credentials are stored in the local SQLite database without OS keychain encryption. Protect your account and data directory.
+- Cloud AI, translation, discovery and sync send relevant requests and context to the configured services.
+- The backend defaults to `127.0.0.1:8765` and has no public-facing account or authentication system. Keep it private to your machine.
+- Custom Skill scripts execute with your user permissions. Review code before granting trust.
+- Verify AI conclusions and citations against the original papers.
 
-### Option 2: Run from Source
+See [SECURITY.md](SECURITY.md).
 
-#### Prerequisites
+## Development
 
-- **Node.js** 18+ (20 LTS recommended) with npm
-- **Python** 3.9+ (3.11 recommended)
-- **Rust** (only required for Tauri desktop development/builds)
-
-### 1. Clone & Install
+Use Node.js 22, Python 3.11 and npm. Desktop development additionally requires Rust stable and the [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 ```bash
 git clone https://github.com/HanWu0430/AiReadLab.git
 cd AiReadLab
+npm ci
 ```
 
 **macOS / Linux**
@@ -140,7 +123,7 @@ cd AiReadLab
 ```bash
 python3 -m venv .venv
 ./.venv/bin/python -m pip install -r backend/requirements.txt
-npm ci
+./.venv/bin/python -m uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8765
 ```
 
 **Windows PowerShell**
@@ -148,72 +131,64 @@ npm ci
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
-npm ci
-```
-
-### 2. Start the Local Backend
-
-```bash
-# macOS / Linux
-./.venv/bin/python -m uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8765
-
-# Windows PowerShell
 .\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8765
 ```
 
-Health check: http://127.0.0.1:8765/health · API docs: http://127.0.0.1:8765/docs
+In another terminal, run `npm run dev` and open <http://127.0.0.1:5173>. The health endpoint is <http://127.0.0.1:8765/health>.
 
-### 3. Start the Frontend
+For desktop development, run `npm run tauri:dev`. Tauri manages the backend and prefers the project's virtual environment. Set `PAPER_AGENT_PYTHON` to override the interpreter.
 
-```bash
-npm run dev
-```
+### Packaging
 
-Open http://127.0.0.1:5173 in your browser.
-
-### 4. Optional: Desktop Dev Mode & Packaging
+Build on the target operating system after installing the platform prerequisites.
 
 ```bash
-# Desktop development mode (requires Rust)
-npm run tauri:dev
-
-# Build PyInstaller backend sidecar + Tauri desktop bundle
+# macOS / Linux
 ./.venv/bin/python -m pip install pyinstaller
 ./.venv/bin/python scripts/build_backend.py
 npm run tauri:build
 ```
 
-### 5. Seed Demo Data & Run Tests
+```powershell
+# Windows PowerShell
+.\.venv\Scripts\python.exe -m pip install pyinstaller
+.\.venv\Scripts\python.exe scripts\build_backend.py
+npm run tauri:build -- --bundles nsis
+```
+
+The backend builder checks `/health` and `/settings`. Desktop bundles are written to `src-tauri/target/release/bundle/`. Pushing a `v*` tag triggers the [release workflow](.github/workflows/release.yml), which builds on macOS and Windows runners and publishes installers with SHA-256 checksums.
+
+### Verification
 
 ```bash
-# Populate local demo papers, PDFs, annotations, reports, and topics
-./.venv/bin/python -m backend.app.demo_data --reset
-
-# Run frontend and backend verification suites
 npm run verify
-npm run smoke:web
+# macOS / Linux
 ./.venv/bin/python -m pytest backend/tests -q
+# Windows PowerShell
+.\.venv\Scripts\python.exe -m pytest backend/tests -q
+cargo check --manifest-path src-tauri/Cargo.toml
 ```
 
-## 🔐 Privacy & Security
+For fictional demo fixtures, set a separate `PAPER_AGENT_DATA_DIR` and run `python -m backend.app.demo_data --reset`. Only `demo-fixture` records are reset. The macOS `.command` launchers provide separate recording profiles.
 
-Default local data directory (customizable via `PAPER_AGENT_DATA_DIR`):
-
-- **macOS / Linux**: `~/.paper_read_agent`
-- **Windows**: `%APPDATA%\PaperReadAgent`
-
-API keys and Mendeley OAuth credentials are stored solely in the local SQLite database and never sent to any AiReadLab server. Context is sent to external AI/academic APIs only when you configure and trigger them. See [SECURITY.md](SECURITY.md) for the full local threat model, Skill script trust model, and vulnerability reporting instructions.
-
-## 🤝 Contributing
-
-Issues, feature requests, and Pull Requests are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) before getting started.
-
-## 📄 License
-
-This project is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [LICENSE](LICENSE) for the full text.
+## Project structure
 
 ```text
-Copyright (C) 2026 HanWu0430
+src/                     React / TypeScript interface, PDF reader, assistant
+backend/app/             FastAPI, SQLite, PDF parsing, discovery, sync, Agent
+backend/tests/           Backend API and workflow tests
+src-tauri/               Tauri 2 / Rust desktop shell and bundle configuration
+scripts/                 Frozen backend builder and recording workspace
+.github/workflows/       Cross-platform CI and installer publishing
+docs/                    Screenshots, release notes and acceptance documents
 ```
 
-> AiReadLab uses [PyMuPDF](https://pymupdf.readthedocs.io/) (AGPL-3.0) for server-side PDF text and section extraction; accordingly, this project is distributed under AGPL-3.0.
+The frontend talks to FastAPI over local HTTP / SSE. The backend uses PyMuPDF for parsing and connects to configured discovery and AI services. Tauri manages the window and backend lifecycle.
+
+## Contributing and license
+
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Historical acceptance and integration notes are in [docs/](docs/). The current interface and this README describe the present workflow.
+
+Licensed under [GNU AGPL-3.0](LICENSE), including the use of AGPL-licensed PyMuPDF. Comply with the license when using, modifying or distributing this project.
+
+Copyright © 2026 HanWu0430

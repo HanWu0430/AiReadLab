@@ -228,10 +228,10 @@ describe("OnboardingTour", () => {
     render(<OnboardingTour mode="intro" steps={[]} stepIndex={0} onStart={onStart} onSkip={onSkip} onNext={vi.fn()} onPrevious={vi.fn()} />);
 
     expect(screen.getByRole("dialog", { name: "新手指引" })).not.toBeNull();
-    await user.click(screen.getByRole("button", { name: /详细版/ }));
+    await user.click(screen.getByRole("button", { name: /完整版/ }));
     expect(onStart).toHaveBeenCalledWith("detailed");
 
-    await user.click(screen.getByRole("button", { name: /简短版/ }));
+    await user.click(screen.getByRole("button", { name: /快速版/ }));
     expect(onStart).toHaveBeenCalledWith("brief");
 
     await user.click(screen.getByRole("button", { name: /跳过指引/ }));

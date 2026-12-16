@@ -314,95 +314,68 @@ describe("App web smoke", () => {
     );
   });
 
-  it("keeps knowledge requests and controls out of reading mode", async () => {
+  it("keeps both retrieval settings available with a legacy reading preference", async () => {
     apiMock.getSettings.mockResolvedValue({ provider: "openai_compatible", workspaceMode: "reading" });
     const user = userEvent.setup();
     render(<App />);
-
-    expect(await screen.findByText("Agentic RAG for Literature Review", { selector: ".lz-row-title" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "研究" })).not.toBeInTheDocument();
-    expect(screen.queryByText("知识库深搜")).not.toBeInTheDocument();
-    expect(apiMock.getKnowledgeChunkStatus).not.toHaveBeenCalled();
-    expect(apiMock.getKnowledgeEmbeddingStatus).not.toHaveBeenCalled();
-    expect(apiMock.listResearchTopics).not.toHaveBeenCalled();
-
-    await user.click(screen.getByRole("button", { name: "打开阅读" }));
-    await waitFor(() => expect(apiMock.getPaper).toHaveBeenCalledWith(1));
-    expect(apiMock.getPaperKnowledgeStatus).not.toHaveBeenCalled();
-
-    await user.click(screen.getByRole("button", { name: "设置" }));
-    expect(await screen.findByText("工作模式")).toBeInTheDocument();
-    expect(screen.queryByText("Embedding / 语义索引设置")).not.toBeInTheDocument();
-  });
-
-  it("asks a fresh installation to choose a mode before onboarding", async () => {
-    window.localStorage.removeItem("paper-agent.onboarding.v1.status");
-    apiMock.getSettings.mockResolvedValue({ provider: "openai_compatible", workspaceMode: null });
-    const user = userEvent.setup();
-    render(<App />);
-
-    expect(await screen.findByRole("heading", { name: "选择你的工作模式" })).toBeInTheDocument();
-    expect(apiMock.listPapers).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: /基础阅读/ }));
-    await waitFor(() => expect(apiMock.saveWorkspaceMode).toHaveBeenCalledWith("reading"));
-    expect(await screen.findByRole("heading", { name: "艾瑞德新手指引" })).toBeInTheDocument();
-  });
-
-  it("stays dismissed after skipping the onboarding intro", async () => {
-    window.localStorage.removeItem("paper-agent.onboarding.v1.status");
-    apiMock.getSettings.mockResolvedValue({ provider: "openai_compatible", workspaceMode: null });
-    const user = userEvent.setup();
-    render(<App />);
-
-    await user.click(await screen.findByRole("button", { name: /基础阅读/ }));
-    expect(await screen.findByRole("heading", { name: "艾瑞德新手指引" })).toBeInTheDocument();
-    await user.click(await screen.findByRole("button", { name: /跳过指引/ }));
-
-    expect(await screen.findByText("Agentic RAG for Literature Review", { selector: ".lz-row-title" })).toBeInTheDocument();
-    await waitFor(() => expect(apiMock.listPapers).toHaveBeenCalled());
-    // The auto-open effect must not bounce the intro screen back after skipping.
-    expect(screen.queryByRole("heading", { name: "艾瑞德新手指引" })).not.toBeInTheDocument();
-    expect(window.localStorage.getItem("paper-agent.onboarding.v1.status")).toContain("skipped");
-  });
-
-  it("stays dismissed after finishing the brief onboarding tour", async () => {
-    window.localStorage.removeItem("paper-agent.onboarding.v1.status");
-    apiMock.getSettings.mockResolvedValue({ provider: "openai_compatible", workspaceMode: null });
-    const user = userEvent.setup();
-    render(<App />);
-
-    await user.click(await screen.findByRole("button", { name: /基础阅读/ }));
-    await user.click(await screen.findByRole("button", { name: /简短版/ }));
-
-    for (let i = 0; i < 24; i += 1) {
-      if (screen.queryByRole("button", { name: "完成" })) {
-        await user.click(screen.getByRole("button", { name: "完成" }));
-        break;
-      }
-      if (!screen.queryByRole("button", { name: "下一步" })) {
-        break;
-      }
-      await user.click(screen.getByRole("button", { name: "下一步" }));
-    }
-
-    expect(await screen.findByText("Agentic RAG for Literature Review", { selector: ".lz-row-title" })).toBeInTheDocument();
-    expect(window.localStorage.getItem("paper-agent.onboarding.v1.status")).toContain("completed");
-    expect(screen.queryByRole("heading", { name: "艾瑞德新手指引" })).not.toBeInTheDocument();
-  });
-
-  it("switches workspace mode in settings without exposing manual knowledge base tabs", async () => {
-    const user = userEvent.setup();
-    render(<App />);
     await screen.findByText("Agentic RAG for Literature Review", { selector: ".lz-row-title" });
-    expect(screen.queryByRole("button", { name: "研究" })).not.toBeInTheDocument();
-
+    expect(screen.queryByRole("dialog", { name: "新手指引" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "设置" }));
     expect(await screen.findByText("Embedding / 语义索引设置")).toBeInTheDocument();
-    await user.click(await screen.findByRole("radio", { name: /基础阅读/ }));
-    await user.click(screen.getByRole("button", { name: "保存设置" }));
+    expect(screen.getByText(/Reranker \/ 两阶段精排设置/)).toBeInTheDocument();
+    expect(screen.queryByText("工作模式")).not.toBeInTheDocument();
+    await user.click(screen.getByText("重新播放新手指引"));
+    expect(screen.getByRole("dialog", { name: "新手指引" })).toBeInTheDocument();
+  });
 
-    await waitFor(() => expect(apiMock.saveSettings).toHaveBeenCalled());
-    expect(screen.queryByText("Embedding / 语义索引设置")).not.toBeInTheDocument();
+  it("opens the tour directly on first use and remembers skipping", async () => {
+    window.localStorage.removeItem("paper-agent.onboarding.v1.status");
+    apiMock.getSettings.mockResolvedValue({ provider: "openai_compatible", workspaceMode: null });
+    const user = userEvent.setup();
+    const first = render(<App />);
+    expect(await screen.findByRole("heading", { name: "艾瑞德新手指引" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "选择工作模式" })).not.toBeInTheDocument();
+    expect(apiMock.listPapers).toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "跳过指引" }));
+    expect(window.localStorage.getItem("paper-agent.onboarding.v1.status")).toContain("skipped");
+    first.unmount();
+    render(<App />);
+    await screen.findByText("Agentic RAG for Literature Review", { selector: ".lz-row-title" });
+    expect(screen.queryByRole("dialog", { name: "新手指引" })).not.toBeInTheDocument();
+  });
+
+  it.each(["快速版", "完整版"])("resumes %s in the reader after starting with an empty library", async (label) => {
+    window.localStorage.removeItem("paper-agent.onboarding.v1.status");
+    apiMock.listPapers.mockResolvedValueOnce([]);
+    const user = userEvent.setup();
+    const first = render(<App />);
+    await user.click(screen.getByRole("button", { name: new RegExp(label) }));
+    await user.keyboard("{ArrowRight}");
+    expect(await screen.findByRole("tab", { name: "快速临时检索", selected: true })).toBeInTheDocument();
+    for (let step = 0; step < 30 && !screen.queryByText("去添加论文"); step++) {
+      await user.keyboard("{ArrowRight}");
+    }
+    await user.click(screen.getByText("去添加论文"));
+    expect(screen.getByText("导入 PDF 文件")).toBeInTheDocument();
+    expect(window.localStorage.getItem("paper-agent.onboarding.v1.readerPending")).toContain("reader-toolbar");
+    expect(screen.queryByRole("dialog", { name: "新手指引步骤" })).not.toBeInTheDocument();
+    first.unmount();
+
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "打开阅读" }));
+    const tour = within(await screen.findByRole("dialog", { name: "新手指引步骤" }));
+    expect(tour.getByText(label)).toBeInTheDocument();
+    expect(tour.getByRole("heading", { name: "按页码或关键词定位原文" })).toBeInTheDocument();
+    expect(window.localStorage.getItem("paper-agent.onboarding.v1.readerPending")).toBeNull();
+    for (let step = 0; step < 10 && !tour.queryByText("完成"); step++) {
+      await user.keyboard("{ArrowRight}");
+    }
+    expect(tour.getByText(/把阅读笔记整理成报告/)).toBeInTheDocument();
+    expect(screen.getByLabelText("向 AI 助手提问")).toBeInTheDocument();
+    await user.click(tour.getByText("完成"));
+    expect(window.localStorage.getItem("paper-agent.onboarding.v1.status")).toContain("completed");
+    expect(screen.queryByRole("dialog", { name: "新手指引步骤" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("向 AI 助手提问")).not.toBeInTheDocument();
   });
 
   it("renders decluttered paper details pane and provider hub without legacy report UI", async () => {

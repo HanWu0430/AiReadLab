@@ -13,6 +13,9 @@ pub fn run() {
                     app.manage(Mutex::new(backend));
                 }
                 Err(err) => {
+                    if std::env::var_os("PAPER_AGENT_REQUIRE_NEW_BACKEND").is_some() {
+                        return Err(err.into());
+                    }
                     eprintln!("{err}");
                     app.manage(Mutex::new(backend::BackendProcess::default()));
                 }

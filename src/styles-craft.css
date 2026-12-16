@@ -1703,7 +1703,6 @@ select:focus {
 .settings-modal,
 .confirm-dialog,
 .link-import-modal,
-.workspace-mode-modal,
 .agent-skill-modal {
   border: 1px solid var(--line);
   border-radius: var(--radius-xl);

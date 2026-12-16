@@ -173,7 +173,6 @@ function validateAndBuildPayload(draft: ProfileFormDraft, extra?: Partial<Discov
 
 export type DiscoveryWorkspaceProps = {
   busy: boolean;
-  knowledgeModeEnabled: boolean;
   onboardingTargetId?: string | null;
   pendingPapertableOpen?: { id: number; sessionId: string; tableId: string } | null;
   run: (label: string, action: () => Promise<void>) => Promise<void>;
@@ -186,7 +185,6 @@ export type DiscoveryWorkspaceProps = {
 
 export function DiscoveryWorkspace({
   busy,
-  knowledgeModeEnabled,
   onboardingTargetId,
   pendingPapertableOpen,
   run,
@@ -390,10 +388,12 @@ export function DiscoveryWorkspace({
   }, []);
 
   useEffect(() => {
-    if (onboardingTargetId === "discovery-search") {
+    if (onboardingTargetId === "discovery-search" || onboardingTargetId === "discovery-filters") {
       setViewMode("search");
     } else if (onboardingTargetId === "discovery-profile") {
       setViewMode("subscriptions");
+    } else if (onboardingTargetId === "discovery-ai" || onboardingTargetId === "discovery-table") {
+      setViewMode("ai");
     }
   }, [onboardingTargetId]);
 
@@ -794,7 +794,7 @@ export function DiscoveryWorkspace({
   async function importSingleCandidate(candidate: DiscoveryCandidate, downloadPdf = false) {
     await run(downloadPdf ? "正在导入候选论文并下载 PDF" : "正在导入候选论文", async () => {
       const candidateId = "id" in candidate && typeof candidate.id === "number" ? candidate.id : undefined;
-      const result = await api.importDiscoveryCandidate(candidate, downloadPdf, candidateId, knowledgeModeEnabled);
+      const result = await api.importDiscoveryCandidate(candidate, downloadPdf, candidateId, true);
       markQuickResultsImported([{ key: discoveryCandidateKey(candidate), paperId: result.paper.id, title: result.paper.title }]);
       if (candidateId) {
         await loadProfiles(selectedProfileId, { syncFilters: false, preserveRefreshBanner: true });
@@ -817,7 +817,7 @@ export function DiscoveryWorkspace({
         candidates,
         downloadPdf,
         candidates.map((item) => item.id),
-        knowledgeModeEnabled
+        true
       );
       setPoolBatchResult(result);
       setSelectedPoolIds([]);
@@ -836,7 +836,7 @@ export function DiscoveryWorkspace({
       return;
     }
     await run(downloadPdf ? "正在批量导入候选论文并下载 PDF" : "正在批量导入候选论文", async () => {
-      const result = await api.importDiscoveryCandidatesBatch(candidates, downloadPdf, undefined, knowledgeModeEnabled);
+      const result = await api.importDiscoveryCandidatesBatch(candidates, downloadPdf, undefined, true);
       markQuickResultsImported(
         candidates
           .map((candidate, index) => ({ candidate, item: result.items[index] }))
@@ -939,6 +939,7 @@ export function DiscoveryWorkspace({
           <button
             role="tab"
             type="button"
+            data-tour-id="discovery-profile"
             aria-selected={viewMode === "subscriptions"}
             className={`discovery-mode-tab ${viewMode === "subscriptions" ? "active" : ""}`}
             onClick={() => setViewMode("subscriptions")}
@@ -986,7 +987,7 @@ export function DiscoveryWorkspace({
       ) : (
         <div className="discovery-scroll-stage">
           {viewMode === "subscriptions" ? (
-            <section className="discovery-stage-section" data-tour-id="discovery-profile">
+            <section className="discovery-stage-section">
               <div className="discovery-surface-card">
                 <div className="discovery-surface-head">
                   <div className="discovery-surface-title">
@@ -1584,7 +1585,7 @@ export function DiscoveryWorkspace({
           )}
             </section>
           ) : (
-            <section className="discovery-stage-section" data-tour-id="discovery-search">
+            <section className="discovery-stage-section">
               <div className="discovery-surface-card">
                 <div className="discovery-surface-head">
                   <div className="discovery-surface-title">
@@ -1593,7 +1594,7 @@ export function DiscoveryWorkspace({
                   </div>
                 </div>
 
-          <div className="discovery-search-row">
+          <div className="discovery-search-row" data-tour-id="discovery-search">
             <label className="search-box">
               <Search size={16} />
               <input
@@ -1680,7 +1681,7 @@ export function DiscoveryWorkspace({
             </button>
           </div>
 
-          <div className="discovery-filter-toolbar">
+          <div className="discovery-filter-toolbar" data-tour-id="discovery-filters">
             <label>
               <span>排序</span>
               <select

@@ -16,7 +16,10 @@ from .secrets import delete_secret, load_settings_with_secrets, set_secret
 
 AUTH_URL = "https://api.mendeley.com/oauth/authorize"
 TOKEN_URL = "https://api.mendeley.com/oauth/token"
-DEFAULT_REDIRECT_URI = "http://127.0.0.1:8765/mendeley/oauth/callback"
+DEFAULT_REDIRECT_URI = os.environ.get(
+    "PAPER_AGENT_MENDELEY_REDIRECT_URI",
+    "http://127.0.0.1:8765/mendeley/oauth/callback",
+)
 
 
 def status() -> dict[str, Any]:

@@ -19,7 +19,7 @@ use std::os::windows::{io::AsRawHandle, process::CommandExt};
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 const BACKEND_HOST: &str = "127.0.0.1";
-const BACKEND_PORT: u16 = 8765;
+const DEFAULT_BACKEND_PORT: u16 = 8765;
 const BUNDLED_BACKEND_DIR: &str = "paper-agent-backend";
 const BUNDLED_BACKEND_NAME: &str = "paper-agent-backend";
 
@@ -41,20 +41,24 @@ impl Default for BackendProcess {
 
 impl BackendProcess {
     pub fn start(resource_dir: Option<PathBuf>) -> Result<Self, String> {
-        if backend_is_ready() {
+        let port = backend_port()?;
+        if backend_is_ready(port) {
+            if env::var_os("PAPER_AGENT_REQUIRE_NEW_BACKEND").is_some() {
+                return Err(format!("Port {port} is already occupied. Close the other demo session and try again."));
+            }
             println!("Paper Read Agent backend is already running.");
             return Ok(Self::default());
         }
 
-        if backend_port_is_open() {
+        if backend_port_is_open(port) {
             return Err(format!(
-                "Port {BACKEND_PORT} is occupied, but Paper Read Agent /health did not respond. Close the other process using 127.0.0.1:{BACKEND_PORT}, or restart the app."
+                "Port {port} is occupied, but Paper Read Agent /health did not respond. Close the other process using 127.0.0.1:{port}, or restart the app."
             ));
         }
 
         let launch = resolve_backend_launch(resource_dir.as_deref())?;
 
-        let mut command = launch.command();
+        let mut command = launch.command(port);
 
         if cfg!(debug_assertions) {
             command.stdout(Stdio::inherit()).stderr(Stdio::inherit());
@@ -85,7 +89,7 @@ impl BackendProcess {
             #[cfg(windows)]
             job: Some(job),
         };
-        backend.wait_until_ready()?;
+        backend.wait_until_ready(port)?;
         Ok(backend)
     }
 
@@ -129,9 +133,9 @@ impl BackendProcess {
         }
     }
 
-    fn wait_until_ready(&mut self) -> Result<(), String> {
+    fn wait_until_ready(&mut self, port: u16) -> Result<(), String> {
         for _ in 0..150 {
-            if backend_is_ready() {
+            if backend_is_ready(port) {
                 println!("Paper Read Agent backend is ready.");
                 return Ok(());
             }
@@ -157,8 +161,17 @@ impl Drop for BackendProcess {
     }
 }
 
-fn backend_is_ready() -> bool {
-    let Ok(addr) = format!("{BACKEND_HOST}:{BACKEND_PORT}").parse::<SocketAddr>() else {
+fn backend_port() -> Result<u16, String> {
+    match env::var("PAPER_AGENT_BACKEND_PORT") {
+        Ok(value) => value.parse::<u16>().ok().filter(|port| *port > 0)
+            .ok_or_else(|| "PAPER_AGENT_BACKEND_PORT must be a valid nonzero port.".to_string()),
+        Err(env::VarError::NotPresent) => Ok(DEFAULT_BACKEND_PORT),
+        Err(err) => Err(format!("Cannot read PAPER_AGENT_BACKEND_PORT: {err}")),
+    }
+}
+
+fn backend_is_ready(port: u16) -> bool {
+    let Ok(addr) = format!("{BACKEND_HOST}:{port}").parse::<SocketAddr>() else {
         return false;
     };
 
@@ -170,7 +183,7 @@ fn backend_is_ready() -> bool {
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
 
     let request = format!(
-        "GET /health HTTP/1.1\r\nHost: {BACKEND_HOST}:{BACKEND_PORT}\r\nConnection: close\r\n\r\n"
+        "GET /health HTTP/1.1\r\nHost: {BACKEND_HOST}:{port}\r\nConnection: close\r\n\r\n"
     );
 
     if stream.write_all(request.as_bytes()).is_err() {
@@ -181,8 +194,8 @@ fn backend_is_ready() -> bool {
     stream.read_to_string(&mut response).is_ok() && response.starts_with("HTTP/1.1 200")
 }
 
-fn backend_port_is_open() -> bool {
-    let Ok(addr) = format!("{BACKEND_HOST}:{BACKEND_PORT}").parse::<SocketAddr>() else {
+fn backend_port_is_open(port: u16) -> bool {
+    let Ok(addr) = format!("{BACKEND_HOST}:{port}").parse::<SocketAddr>() else {
         return false;
     };
 
@@ -243,7 +256,7 @@ enum BackendLaunch {
 }
 
 impl BackendLaunch {
-    fn command(&self) -> Command {
+    fn command(&self, port: u16) -> Command {
         match self {
             Self::Bundled {
                 executable,
@@ -263,7 +276,7 @@ impl BackendLaunch {
                     .arg("--host")
                     .arg(BACKEND_HOST)
                     .arg("--port")
-                    .arg(BACKEND_PORT.to_string())
+                    .arg(port.to_string())
                     .current_dir(working_dir)
                     .env("PYTHONUTF8", "1")
                     .stdin(Stdio::null());
@@ -290,7 +303,7 @@ impl BackendLaunch {
                     .arg("--host")
                     .arg(BACKEND_HOST)
                     .arg("--port")
-                    .arg(BACKEND_PORT.to_string())
+                    .arg(port.to_string())
                     .current_dir(project_root)
                     .env("PYTHONUTF8", "1")
                     .stdin(Stdio::null());
@@ -301,15 +314,17 @@ impl BackendLaunch {
 }
 
 fn resolve_backend_launch(resource_dir: Option<&Path>) -> Result<BackendLaunch, String> {
-    if let Some(executable) = find_bundled_backend(resource_dir) {
-        let working_dir = executable
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        return Ok(BackendLaunch::Bundled {
-            executable,
-            working_dir,
-        });
+    if env::var_os("PAPER_AGENT_USE_PROJECT_BACKEND").is_none() {
+        if let Some(executable) = find_bundled_backend(resource_dir) {
+            let working_dir = executable
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."));
+            return Ok(BackendLaunch::Bundled {
+                executable,
+                working_dir,
+            });
+        }
     }
 
     let project_root = find_project_root()?;

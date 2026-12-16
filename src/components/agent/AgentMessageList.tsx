@@ -165,7 +165,35 @@ export function AgentMessageList({
                   <p className="agent-user-text">{msg.content}</p>
                 ) : (
                   <div className="markdown-preview compact">
-                    <MarkdownContent content={msg.content} />
+                    <MarkdownContent
+                      content={msg.content}
+                      renderCitation={(indices, key) => {
+                        const matches = indices.flatMap((index) => {
+                          const position = index - 1;
+                          const citation = msg.citations.find((item, citationIndex) => (item.index ?? citationIndex + 1) === index);
+                          return citation ? [{ citation, index, position }] : [];
+                        });
+                        if (matches.length === 0) return null;
+                        return (
+                          <span key={key} className="agent-inline-citations">
+                            {matches.map(({ citation, index, position }, matchIndex) => (
+                              <span key={`${citation.chunkId ?? citation.paperId ?? "source"}-${position}`}>
+                                {matchIndex > 0 && <span aria-hidden="true">, </span>}
+                                <button
+                                  type="button"
+                                  className="agent-inline-citation"
+                                  aria-label={`跳转到引用 [${index}]${citation.paperTitle ? ` ${citation.paperTitle}` : ""}${citation.pageNumber ? ` 第 ${citation.pageNumber} 页` : ""}`}
+                                  title={citation.snippet || citation.paperTitle || citation.title || "打开引用来源"}
+                                  onClick={() => onCitationClick(citation)}
+                                >
+                                  [{index}]
+                                </button>
+                              </span>
+                            ))}
+                          </span>
+                        );
+                      }}
+                    />
                   </div>
                 )}
               </div>
@@ -244,19 +272,29 @@ export function AgentMessageList({
                 </span>
                 <div className="agent-citations-pills">
                   {msg.citations.map((cit, idx) => (
-                    <button
-                      key={`${cit.paperId ?? "p"}-${cit.pageNumber ?? "pg"}-${cit.chunkId ?? idx}`}
-                      type="button"
-                      className="agent-citation-pill"
-                      onClick={() => onCitationClick(cit)}
-                      title={cit.snippet || cit.title || cit.paperTitle || ""}
-                    >
-                      <strong>[{cit.index ?? idx + 1}]</strong>
-                      <span>
-                        {cit.paperTitle ? `${cit.paperTitle.slice(0, 22)}${cit.paperTitle.length > 22 ? "…" : ""}` : cit.title || "来源"}
-                        {cit.pageNumber ? ` · P${cit.pageNumber}` : ""}
-                      </span>
-                    </button>
+                    <details key={`${cit.paperId ?? "p"}-${cit.pageNumber ?? "pg"}-${cit.chunkId ?? idx}`} className="agent-citation-item">
+                      <summary className="agent-citation-pill">
+                        <strong>[{cit.index ?? idx + 1}]</strong>
+                        <span>
+                          {cit.paperTitle ? `${cit.paperTitle.slice(0, 22)}${cit.paperTitle.length > 22 ? "…" : ""}` : cit.title || "来源"}
+                          {cit.pageNumber ? ` · P${cit.pageNumber}` : ""}
+                        </span>
+                        <ChevronDown size={12} className="agent-citation-chevron" aria-hidden="true" />
+                      </summary>
+                      {cit.snippet && (
+                        <div className="agent-citation-preview">
+                          <p>{cit.snippet}</p>
+                          <button type="button" onClick={() => onCitationClick(cit)}>
+                            <BookOpen size={12} /> 跳转到原文
+                          </button>
+                        </div>
+                      )}
+                      {!cit.snippet && (
+                        <button type="button" className="agent-citation-open" onClick={() => onCitationClick(cit)}>
+                          <BookOpen size={12} /> 打开来源
+                        </button>
+                      )}
+                    </details>
                   ))}
                 </div>
               </div>

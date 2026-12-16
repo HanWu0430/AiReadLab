@@ -1,7 +1,7 @@
 /* ==========================================================================
    AiReadLab · Logically-Inspired Paper Reader Design System
    Three-layer token architecture (Primitive -> Semantic -> Component)
-   Scoped cleanly to .app-layout--reading and .reader-logically.
+   Shared tokens for the reader and the workspace-independent AI drawer.
    ========================================================================== */
 
 /* ---------- Layer 1: Primitive Tokens ---------- */
@@ -45,8 +45,9 @@
   --lg-p-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
 }
 
-/* ---------- Layer 2: Semantic Tokens (Scoped to Reading View) ---------- */
-.app-layout--reading {
+/* ---------- Layer 2: Semantic Tokens (Reader and AI drawer) ---------- */
+.app-layout--reading,
+.agent-drawer {
   --bg: var(--lg-p-gray-150);
   --surface: var(--lg-p-white);
   --surface-soft: var(--lg-p-gray-50);
@@ -1459,7 +1460,6 @@
   background: var(--lg-cta-hover);
 }
 
-/* ---------- Focus & Reduced Motion Compliance ---------- */
 .app-layout--reading input[type="checkbox"] {
   width: 15px;
   height: 15px;

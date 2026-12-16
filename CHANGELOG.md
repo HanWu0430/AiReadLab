@@ -4,6 +4,22 @@ All notable changes to **AiReadLab (艾瑞德)** will be documented in this file
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-16
+
+### Added
+
+- Independent macOS recording profiles with configurable frontend/backend ports and separate application data.
+- AI assistant composer controls, academic command guidance, empty states and expanded UI regression coverage.
+- Current interface screenshots captured from fictional demo data, plus rewritten Chinese and English READMEs.
+
+### Changed
+
+- Unified library, discovery, PDF reading and cross-paper research, removing the initial dual-workspace mode selection and knowledge-mode gating.
+- Refreshed assistant docking, sessions, reader integration, settings organization and quick/full onboarding.
+- Refined PaperTable AI literature search, discovery, Markdown and LaTeX presentation.
+- Improved backend port validation, dedicated recording backend startup and desktop process handling.
+- Synchronized desktop version metadata and refreshed cross-platform release notes and packaging verification.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added

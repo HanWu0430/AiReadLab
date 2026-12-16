@@ -81,201 +81,254 @@ export const TOAST_PROGRESS_DONE_DISMISS_MS = 3800;
 export const MENDELEY_DEVELOPER_APPS_URL = "https://dev.mendeley.com/myapps.html";
 export const DEFAULT_MENDELEY_REDIRECT_URI = "http://127.0.0.1:8765/mendeley/oauth/callback";
 
+const discoveryEntry: OnboardingStep = {
+  id: "discover",
+  title: "从「发现」找第一篇论文",
+  body: "还没有论文时，打开「发现」搜索学术网站。导入的论文会保存在「文献库」，打开后各有一个阅读标签页。",
+  requiresTab: "library",
+  targetId: "chrome-discovery"
+};
+
+const quickSearch: OnboardingStep = {
+  id: "search",
+  title: "按关键词检索，连同 PDF 导入",
+  body: "在「快速临时检索」输入标题或关键词，点击「检索候选」。勾选「只看可下载 PDF」，在结果中选「导入+PDF」就能开始阅读。",
+  requiresTab: "discovery",
+  targetId: "discovery-search",
+  preview: "import"
+};
+
+const addLiterature: OnboardingStep = {
+  id: "add",
+  title: "已有文献可以直接导入",
+  body: "在「添加文献」里选本地 PDF，或粘贴 DOI、arXiv 编号或论文链接。已有文献清单可以用 BibTeX、RIS 或 CSL JSON 批量导入。",
+  requiresTab: "library",
+  targetId: "library-add"
+};
+
+const aiService: OnboardingStep = {
+  id: "ai-service",
+  title: "在「设置 → AI 服务」接入模型",
+  body: "选快捷模板或「新增渠道」，填写服务地址、默认模型和所需的 API Key，也可以接入本地 Ollama。保存渠道后用「全渠道测活」验证连接。关闭设置后继续指引。",
+  requiresSettings: true,
+  targetId: "settings-ai"
+};
+
+const aiSearch: OnboardingStep = {
+  id: "ai-search",
+  title: "让 AI 帮你扩展检索词",
+  body: "在「发现 → AI 文献检索」试试问「近三年有哪些论文研究长文档问答？选出 10 篇」。AI 会扩展英文检索词、去重、评分，并生成文献表。",
+  requiresTab: "discovery",
+  targetId: "discovery-ai",
+  placement: "right"
+};
+
+const openPaperStep: OnboardingStep = {
+  id: "open-paper",
+  title: "打开一篇论文，跟着原文操作",
+  body: "单击条目预览摘要，双击或点「打开阅读」进入阅读器。只有题录时，可以在阅读器的文件菜单里关联 PDF。",
+  requiresTab: "library",
+  targetId: "library-open",
+  placement: "left"
+};
+
+const readerToolbar: OnboardingStep = {
+  id: "reader-toolbar",
+  title: "按页码或关键词定位原文",
+  body: "输入页码直接跳转，在搜索框查找正文。用视图菜单调整缩放和纸张主题，也可以切换双页或专注阅读。文件菜单可切换附件、关联或重新解析 PDF。",
+  requiresTab: "paper",
+  targetId: "reader-toolbar"
+};
+
+const selection: OnboardingStep = {
+  id: "reader-selection",
+  title: "划选文字，翻译或保存批注",
+  body: "在 PDF 上拖选一句话，点色块高亮，点「翻译」查看流式译文。选「翻译并保存」可把原文和译文一起放进「批注与笔记」。",
+  requiresTab: "paper",
+  targetId: "reader-pdf-column",
+  placement: "right",
+  preview: "selection"
+};
+
+const paperAgent: OnboardingStep = {
+  id: "reader-agent",
+  title: "让 AI 带着页码解释论文",
+  body: "点「AI 助手」或按 ⌘ / Ctrl + J。核对输入框上方的页码和选文，直接追问，或输入 /digest 看速览、/deepread 拆解实验。点击回答中的页码引用回到原文。",
+  requiresTab: "paper",
+  requiresAgent: true,
+  targetId: "agent-composer",
+  placement: "right",
+  preview: "ask"
+};
+
+const report: OnboardingStep = {
+  id: "reader-report",
+  title: "把阅读笔记整理成报告",
+  body: "输入 /notes 按主题整理批注，再请助手写成阅读报告草稿。在「确认执行」下，核对写入建议后再确认。想重看指引，去「设置 → 基础设置 → 界面偏好」。",
+  requiresTab: "paper",
+  requiresAgent: true,
+  targetId: "agent-composer",
+  placement: "right",
+  preview: "report"
+};
+
 export const BRIEF_ONBOARDING_STEPS: OnboardingStep[] = [
-  {
-    id: "brief-sidebar",
-    title: "先认识工作台",
-    body: "顶部导航栏左侧可以随时切换「文献库」和「发现」，打开过的论文会以标签页保留，右上角可随时呼出「AI 助手」或打开「设置」。",
-    targetId: "app-chrome-nav",
-    placement: "bottom"
-  },
-  {
-    id: "brief-add-literature",
-    title: "从这里添加文献",
-    body: "添加文献支持本地 PDF、链接/DOI/arXiv、BibTeX/RIS 元数据，也能同步 Zotero、Mendeley 本地缓存和 Mendeley 云端库。",
-    targetId: "library-add",
-    placement: "bottom",
-    requiresTab: "library"
-  },
-  {
-    id: "brief-paper-list",
-    title: "文献列表是日常入口",
-    body: "每张卡片可以打开论文，查看 PDF 状态和批注数量，也可以下载云端 PDF 或从本地库删除。",
-    targetId: "library-results",
-    placement: "top",
-    requiresTab: "library"
-  },
-  {
-    id: "brief-filters",
-    title: "检索、集合与标签筛选",
-    body: "这里支持搜索标题、作者、摘要、PDF 全文与批注，也可按文件状态、来源、阅读状态、年份、集合和标签快速筛选。",
-    targetId: "library-filters",
-    placement: "bottom",
-    requiresTab: "library"
-  },
-  {
-    id: "brief-agent",
-    title: "随时呼出 AI 助手",
-    body: "点击右上角「AI 助手」按钮或按 Cmd/Ctrl + J，即可围绕当前论文、某个集合/标签或整个文献库提问与对比。",
-    targetId: "chrome-agent",
-    placement: "bottom"
-  },
-  {
-    id: "brief-reader-toolbar",
-    title: "阅读器的主操作区",
-    body: "打开论文后，这里会显示 PDF 翻页、页码、正文搜索、缩放视图、解析和下载。如果当前还没有论文，导入并打开一篇后可以继续体验这些功能。",
-    targetId: "reader-toolbar",
-    placement: "bottom",
-    requiresTab: "paper",
-    requiresPaper: true
-  },
-  {
-    id: "brief-reader-assistant",
-    title: "右侧论文信息与批注",
-    body: "右侧面板集中管理论文元数据与本地批注；在 PDF 中划选文本后可以一键翻译、保存高亮批注，或直接发送给 AI 助手追问。",
-    targetId: "reader-assistant",
-    placement: "left",
-    requiresTab: "paper",
-    requiresPaper: true
-  },
-  {
-    id: "brief-settings",
-    title: "设置里完成基础配置",
-    body: "设置中可以配置工作模式、Zotero/Mendeley 同步、Mendeley OAuth、AI 模型路由、Embedding 语义索引和界面偏好；之后也能在这里重新播放新手指引。",
-    targetId: "settings-modal",
-    placement: "center",
-    requiresSettings: true
-  },
-  {
-    id: "brief-finish",
-    title: "可以开始使用了",
-    body: "建议先导入一篇 PDF，打开阅读器试试划词翻译、批注和 AI 助手伴读。需要再看一遍时，到设置的界面偏好区域重新播放新手指引。",
-    placement: "center"
-  }
+  discoveryEntry,
+  quickSearch,
+  addLiterature,
+  aiService,
+  aiSearch,
+  openPaperStep,
+  readerToolbar,
+  selection,
+  paperAgent,
+  report
 ];
 
 export const DETAILED_ONBOARDING_STEPS: OnboardingStep[] = [
+  discoveryEntry,
   {
-    id: "detailed-workspace",
-    title: "工作台整体结构",
-    body: "顶部是主导航与论文标签页，「文献库」和「发现」固定保留，打开过的论文会以独立标签停留，右上角可随时打开「AI 助手」与「设置」。",
-    targetId: "workspace-shell",
-    placement: "bottom"
+    ...quickSearch,
+    title: "在四个学术来源中找论文",
+    body: "输入标题或关键词，选择 arXiv、OpenAlex、Semantic Scholar、Crossref 或全部来源。可限定年份或 arXiv 分类，再点「检索候选」。",
+    preview: undefined
   },
   {
-    id: "detailed-library-stats",
-    title: "文献库首页统计",
-    body: "这里展示当前筛选结果、可阅读 PDF、批注数量，以及库质量诊断，能快速判断哪些论文可以直接阅读、哪些还需要下载或重新关联文件。",
-    targetId: "library-hero",
-    placement: "bottom",
-    requiresTab: "library"
+    id: "import-results",
+    title: "筛选能直接阅读全文的结果",
+    body: "勾选「只看可下载 PDF」和「隐藏已在库中」。用「导入+PDF」下载全文，或选「导入元数据」先收下题录。勾选多篇可批量导入。",
+    requiresTab: "discovery",
+    targetId: "discovery-filters",
+    preview: "import"
   },
   {
-    id: "detailed-add-literature",
-    title: "多种文献导入方式",
-    body: "添加入口支持 PDF、链接/DOI/arXiv、BibTeX/RIS，也支持 Zotero、Mendeley 本地和 Mendeley 云端同步。Mendeley 云端 PDF 可稍后在卡片或阅读页下载。",
-    targetId: "library-add",
-    placement: "bottom",
-    requiresTab: "library"
+    id: "subscriptions",
+    title: "订阅检索条件，持续跟进新论文",
+    body: "在检索页点「订阅此检索条件」，给方向起个名字。回到「方向订阅追更」刷新候选池，收藏想读的论文、忽略无关条目，也能导出 Markdown 或 CSV。",
+    requiresTab: "discovery",
+    targetId: "discovery-profile"
   },
+  addLiterature,
   {
-    id: "detailed-file-health",
-    title: "文件健康状态",
-    body: "库质量把论文分成可阅读、云端未下载、无 PDF、文件丢失等状态。遇到云端未下载或文件丢失时，优先从这里定位问题。",
-    targetId: "library-health",
-    placement: "bottom",
-    requiresTab: "library"
-  },
-  {
-    id: "detailed-library-filters",
-    title: "全文检索与集合/标签筛选",
-    body: "搜索框支持跨标题、摘要、PDF 全文和批注检索；展开更多筛选后可按集合或标签归拢文献，筛选状态也会自动同步给 AI 助手。",
+    id: "organize",
+    title: "用集合和标签整理文献",
+    body: "在顶部搜索标题、作者或摘要。左侧按附件状态找出缺失的 PDF，按集合或标签缩小范围。多选文献可批量归类、改阅读进度或补全元数据。",
+    requiresTab: "library",
     targetId: "library-filters",
-    placement: "bottom",
-    requiresTab: "library"
+    placement: "right"
   },
   {
-    id: "detailed-paper-cards",
-    title: "文献卡片操作",
-    body: "文献卡片可以打开论文、查看文件状态、下载 Mendeley 云端 PDF，也能删除本平台中的本地记录。",
-    targetId: "library-results",
-    placement: "top",
-    requiresTab: "library"
+    id: "settings-entry",
+    title: "从右上角进入设置",
+    body: "「基础设置」管理已有文献库和界面偏好。「AI 服务」管理翻译、助手和语义检索使用的模型。",
+    targetId: "chrome-settings"
   },
   {
-    id: "detailed-discovery-search",
-    title: "外部文献发现",
-    body: "发现页可以从 arXiv、OpenAlex、Semantic Scholar 和 Crossref 检索候选论文。arXiv 结果会展示 comment，方便判断录用、版本和备注信息。",
-    targetId: "discovery-search",
-    placement: "bottom",
-    requiresTab: "discovery"
+    id: "sync",
+    title: "接入 Zotero 或 Mendeley",
+    body: "填写 Zotero 数据库或 Mendeley 本地缓存路径。同步 Mendeley 云端库时，先按 OAuth 指引填写凭据并授权。同步后可在这里查看诊断和历史记录。",
+    requiresSettings: true,
+    targetId: "settings-basic"
   },
   {
-    id: "detailed-discovery-pool",
-    title: "研究方向和候选池",
-    body: "可以把检索条件保存为研究方向，定期刷新最新候选；候选池支持收藏、忽略、批量导入、导入 PDF 和导出 Markdown/CSV。",
-    targetId: "discovery-profile",
-    placement: "bottom",
-    requiresTab: "discovery"
+    id: "preferences",
+    title: "调整界面，随时重看指引",
+    body: "在「界面偏好」选择字体、字号、控件密度和配色，再点「保存设置」。这里也能查看本地知识库的索引覆盖情况，或重新播放任一版指引。",
+    requiresSettings: true,
+    targetId: "settings-ui"
+  },
+  aiService,
+  {
+    id: "routing",
+    title: "按任务自动选模型",
+    body: "把翻译交给极速档，日常问答交给主力档，复杂对比交给强推理档。需要时加备用模型，点击「保存路由与回退配置」。对话时选 Auto 或手动指定模型。",
+    requiresSettings: true,
+    targetId: "settings-routing"
   },
   {
-    id: "detailed-agent",
-    title: "AI 研究助手",
-    body: "点击顶部「AI 助手」即可呼出助手面板。它会在后台自动维护和检索本地知识库，支持跨论文对比综述、按集合/标签问答与单篇精读。",
-    targetId: "chrome-agent",
-    placement: "bottom"
+    id: "language",
+    title: "设置划词翻译的目标语言",
+    body: "在「默认翻译语言」填入你想读的语言，例如「简体中文」，再点底部「保存设置」。之后划选 PDF 文字即可直接翻译。",
+    requiresSettings: true,
+    targetId: "settings-language"
   },
   {
-    id: "detailed-settings-basic",
-    title: "基础设置和同步",
-    body: "基础设置里配置 Zotero、Mendeley 本地缓存、Mendeley 官方库 OAuth、同步诊断和同步记录。OAuth 区块里有注册应用和授权步骤。",
-    targetId: "settings-basic",
-    placement: "right",
-    requiresSettings: true
+    id: "embedding",
+    title: "需要语义检索时再配置 Embedding",
+    body: "关键词检索可以直接用。要找措辞不同、含义相近的段落，选本地或远程向量服务，测试模型和维度，设置自动更新策略，再保存并生成索引。",
+    requiresSettings: true,
+    targetId: "settings-embedding"
   },
   {
-    id: "detailed-settings-ai",
-    title: "AI 服务与模型路由",
-    body: "AI 服务页用于配置多渠道模型池、自动路由策略和默认翻译语言。配置后可一键测试连接。",
-    targetId: "settings-ai",
-    placement: "right",
-    requiresSettings: true
+    id: "reranker",
+    title: "可选的检索精排",
+    body: "当候选段落很多时，Reranker 会按问题相关性重新排序。填写精排服务和模型，设置保留条数，测试通过后保存。初次使用可以先跳过这项配置。",
+    requiresSettings: true,
+    targetId: "settings-reranker"
+  },
+  aiSearch,
+  {
+    id: "paper-table",
+    title: "在文献表里筛选和导出",
+    body: "查看每篇论文的相关性理由，在表内搜索或只看高度相关的结果。将选中的论文导入文献库，也可以导出 BibTeX、CSV 或 Markdown 阅读清单。",
+    requiresTab: "discovery",
+    targetId: "discovery-table",
+    placement: "left"
   },
   {
-    id: "detailed-settings-embedding",
-    title: "Embedding 和语义索引",
-    body: "Embedding 设置用于后台语义检索召回。保存配置后可测试维度或更新语义索引；平时 AI 助手也会按需自动同步新增内容。",
-    targetId: "settings-embedding",
-    placement: "right",
-    requiresSettings: true
+    id: "library-agent",
+    title: "从文献库发起跨论文对比",
+    body: "先在文献库选集合或标签，再打开「AI 助手」。新建会话可单独保留这次调研。输入 /compare 对比库内论文，输入 /scout 继续找外部文献。",
+    requiresTab: "library",
+    targetId: "chrome-agent"
   },
   {
-    id: "detailed-reader-nav",
-    title: "阅读器左侧导航",
-    body: "打开论文后，左侧导航提供页面、缩略图、目录、书签、正文搜索和批注入口。它用于快速回到某一页、某条批注或某个检索命中。",
-    targetId: "reader-nav",
-    placement: "right",
-    requiresTab: "paper",
-    requiresPaper: true
-  },
-  {
-    id: "detailed-reader-toolbar",
-    title: "PDF 工具栏",
-    body: "工具栏包含翻页、页码、阅读状态、正文搜索、缩放/布局、重新解析 PDF、下载云端 PDF 和切换附件等操作。",
-    targetId: "reader-toolbar",
-    placement: "bottom",
-    requiresTab: "paper",
-    requiresPaper: true
-  },
-  {
-    id: "detailed-reader-detail",
-    title: "论文信息和批注",
-    body: "右侧面板可以编辑元数据、补全空字段、从 PDF 识别标题，以及定位、编辑和删除本地批注。",
-    targetId: "reader-metadata",
+    id: "compare",
+    title: "限定范围，核对每条证据",
+    body: "发送前检查输入框上方的集合、标签和搜索词。助手会检索相关论文、批注和报告。点带页码的引用，回到对应论文核对实验条件。",
+    requiresTab: "library",
+    requiresAgent: true,
+    targetId: "agent-composer",
     placement: "left",
+    preview: "compare"
+  },
+  {
+    id: "skills",
+    title: "管理 Skill 和执行权限",
+    body: "在输入框键入 / 查看当前会话可用的 Skill。「助手设置」可管理自定义 Skill、切换停靠方式和执行审批模式。带脚本的 Skill 需要先审核源码并信任。",
+    requiresTab: "library",
+    requiresAgent: true,
+    targetId: "agent-settings"
+  },
+  openPaperStep,
+  readerToolbar,
+  {
+    id: "reader-nav",
+    title: "用目录、缩略图和书签往返",
+    body: "展开「目录」切换章节、缩略图、页码和书签。遇到可跳转的 PDF 引用，悬停预览目标，点击跳转后可返回原阅读位置。",
     requiresTab: "paper",
-    requiresPaper: true
-  }
+    targetId: "reader-nav-panel",
+    placement: "right"
+  },
+  {
+    id: "reader-detail",
+    title: "校对题录和论文信息",
+    body: "在右侧「文献信息」核对作者、年份、DOI 和摘要。可以从 PDF 识别标题，自动补全空字段，再手动校对并保存。",
+    requiresTab: "paper",
+    targetId: "reader-assistant-tabs",
+    placement: "left"
+  },
+  selection,
+  {
+    id: "reader-notes",
+    title: "把图表和自己的想法也记下来",
+    body: "框选图表或公式保存截图批注，或在「批注与笔记」写下想法。用关键词和颜色筛选批注，点击页码可以回到原文。",
+    requiresTab: "paper",
+    targetId: "reader-annotations",
+    placement: "left"
+  },
+  paperAgent,
+  report
 ];
 
 export const PDF_ZOOM_OPTIONS = [

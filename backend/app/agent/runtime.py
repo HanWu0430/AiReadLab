@@ -168,12 +168,9 @@ def _load_library_taxonomy_hint(conn: Any) -> str:
 def _load_knowledge_coverage_hint(
     conn: Any,
     *,
-    knowledge_mode_enabled: bool,
     scope_type: str,
     scope_id: int | None,
 ) -> str:
-    if not knowledge_mode_enabled:
-        return ""
     from backend.app import main as main_app
 
     total_papers = int(conn.execute("SELECT COUNT(*) AS c FROM papers").fetchone()["c"] or 0)
@@ -226,7 +223,6 @@ def _load_knowledge_coverage_hint(
 def _build_system_prompt(
     *,
     session: dict[str, Any],
-    knowledge_mode_enabled: bool,
     approval_mode: str,
     memory_summary: str,
     ephemeral_context: dict[str, Any],
@@ -239,7 +235,6 @@ def _build_system_prompt(
     scope_id = session["scopeId"]
     scope_label = session["scopeLabel"]
 
-    mode_desc = "知识库研究模式（支持跨论文混合检索与按集合/标签分组检索）" if knowledge_mode_enabled else "基础阅读模式（仅限单篇阅读与本地文献库）"
     approval_desc_map = {
         "confirm": "每次确认（写操作与自定义脚本生成待确认提案）",
         "auto_write": "自动执行内置写入（批注/报告/标签/导入可直接生效；自定义脚本仍需确认）",
@@ -266,7 +261,7 @@ def _build_system_prompt(
         "",
         "## 当前运行环境",
         f"- {scope_line}",
-        f"- 工作模式：{mode_desc}",
+        "- 检索范围：支持跨论文混合检索与按集合/标签分组检索",
         f"- 执行审批模式：{approval_desc}",
     ]
 
@@ -336,15 +331,13 @@ def _match_slash_skill(
         if (skill.slash and skill.slash.lower() == cmd) or f"/{skill.id.lower()}" == cmd:
             return skill, rest or f"请执行 Skill「{skill.name}」。", None
 
-    # Check if user invoked a known but currently ineligible skill (e.g. untrusted or knowledge-only)
+    # Check if user invoked a known but currently ineligible skill (e.g. untrusted or out of scope)
     for skill in all_skills:
         if (skill.slash and skill.slash.lower() == cmd) or f"/{skill.id.lower()}" == cmd:
             if not skill.enabled:
                 return None, stripped, f"Skill「{skill.name}」当前处于禁用状态，请先在 Skill 管理中启用。"
             if skill.has_code and skill.trust_status != "trusted":
                 return None, stripped, f"Skill「{skill.name}」包含可执行脚本且尚未信任（或脚本已变更），请先在 Skill 管理中审核源码并信任。"
-            if skill.requires_knowledge_mode:
-                return None, stripped, f"Skill「{skill.name}」需要开启“知识库研究模式”后方可使用。"
             return None, stripped, f"Skill「{skill.name}」不适用于当前会话作用域。"
     return None, stripped, None
 
@@ -386,8 +379,6 @@ async def run_agent_turn_stream(
     is_disconnected: Callable[[], Awaitable[bool]] | None = None,
     registry: ToolRegistry | None = None,
 ) -> AsyncIterator[SSEEvent]:
-    from backend.app import main as main_app
-
     clean_input = (user_input or "").strip()
     if not clean_input:
         yield ("error", {"message": "请输入要发送给助手的消息。", "recoverable": True})
@@ -402,13 +393,12 @@ async def run_agent_turn_stream(
 
     with connect() as conn:
         session = get_session(conn, session_id)
-        knowledge_mode_enabled = main_app._knowledge_mode_enabled(conn)
         agent_settings = get_agent_settings(conn)
         effective_approval = resolve_effective_approval_mode(conn, session.get("approvalMode"), approval_mode_override)
         eligible_skills = list_eligible_skills(
             conn,
             scope_type=session["scopeType"],
-            knowledge_mode_enabled=knowledge_mode_enabled,
+            knowledge_mode_enabled=True,
         )
         from .skills.manager import load_all_skills
 
@@ -417,7 +407,6 @@ async def run_agent_turn_stream(
         library_taxonomy_hint = _load_library_taxonomy_hint(conn)
         knowledge_coverage_hint = _load_knowledge_coverage_hint(
             conn,
-            knowledge_mode_enabled=knowledge_mode_enabled,
             scope_type=session["scopeType"],
             scope_id=session["scopeId"],
         )
@@ -437,9 +426,6 @@ async def run_agent_turn_stream(
             return
         if candidate.has_code and candidate.trust_status != "trusted":
             yield ("error", {"message": f"Skill「{candidate.name}」包含脚本且尚未通过信任审核，请先在 Skill 管理中审核源码并信任。", "recoverable": True})
-            return
-        if candidate.requires_knowledge_mode and not knowledge_mode_enabled:
-            yield ("error", {"message": f"Skill「{candidate.name}」需要开启知识库研究模式。", "recoverable": True})
             return
         active_skill = candidate
     else:
@@ -551,7 +537,6 @@ async def run_agent_turn_stream(
 
     system_prompt = _build_system_prompt(
         session=session,
-        knowledge_mode_enabled=knowledge_mode_enabled,
         approval_mode=effective_approval,
         memory_summary=memory_summary,
         ephemeral_context=ep_dict,
@@ -582,7 +567,7 @@ async def run_agent_turn_stream(
             extra_custom_specs = _build_custom_script_tool_specs(active_skill) if active_skill else []
             resolved_specs = tool_registry.resolve(
                 scope_type=session["scopeType"],
-                knowledge_mode_enabled=knowledge_mode_enabled,
+                knowledge_mode_enabled=True,
                 active_skill=active_skill,
                 extra_specs=extra_custom_specs,
                 max_tools=16,
@@ -752,7 +737,7 @@ async def run_agent_turn_stream(
                         assistant_message_id=assistant_msg_id,
                         scope_type=session["scopeType"],
                         scope_id=session["scopeId"],
-                        knowledge_mode_enabled=knowledge_mode_enabled,
+                        knowledge_mode_enabled=True,
                         approval_mode=effective_approval,
                         ephemeral_context=ep_dict,
                         active_skill=active_skill,

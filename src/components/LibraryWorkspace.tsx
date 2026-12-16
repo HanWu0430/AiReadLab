@@ -1328,6 +1328,7 @@ export function LibraryWorkspace({
                     <button
                       type="button"
                       className="lz-cta-primary-btn"
+                      data-tour-id="library-open"
                       onClick={() => onOpenPaper(previewPaper)}
                     >
                       <BookOpen size={14} />

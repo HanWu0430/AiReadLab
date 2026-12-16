@@ -316,7 +316,7 @@ export function ProviderHubPanel({ setMessage }: ProviderHubPanelProps) {
 
   return (
     <div className="provider-hub wide-field" data-testid="provider-hub-panel">
-      <div className="provider-hub-toolbar">
+      <div className="provider-hub-toolbar" data-tour-id="settings-ai">
         <div className="provider-hub-toolbar-left">
           <strong>多供应商渠道池（CC-Switch / Cockpit 模式）</strong>
           <small>可同时保存多个官方 API、中转站与本地 Ollama，独立加密存储 Key，支持全渠道测速与自动回退。</small>
@@ -534,7 +534,7 @@ export function ProviderHubPanel({ setMessage }: ProviderHubPanelProps) {
 
       {routing && (
         <div className="provider-routing-box" data-testid="provider-routing-box">
-          <div className="provider-routing-header">
+          <div className="provider-routing-header" data-tour-id="settings-routing">
             <div>
               <strong>
                 <Sparkles size={14} /> 场景档位映射与故障回退（Router）

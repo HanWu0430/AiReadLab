@@ -18,9 +18,7 @@ import type {
   Paper,
   PaperFacets,
   PaperUpdate,
-  RemoteFileDownloadResult,
-  Settings,
-  WorkspaceMode
+  RemoteFileDownloadResult
 } from "./types";
 import type {
   OnboardingMode,
@@ -63,7 +61,6 @@ import { OnboardingTour } from "./components/OnboardingTour";
 import { LinkImportDialog } from "./components/LinkImportDialog";
 import { PaperWorkspace } from "./components/PaperWorkspace";
 import { SettingsDialog } from "./components/SettingsDialog";
-import { WorkspaceModeChooser } from "./components/WorkspaceModeChooser";
 import { useConfirm, usePrompt } from "./components/ConfirmDialog";
 import { AgentDrawer } from "./components/agent/AgentDrawer";
 import type {
@@ -94,15 +91,15 @@ export default function App() {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode | null | undefined>(undefined);
-  const [workspaceModeSaving, setWorkspaceModeSaving] = useState(false);
   const [linkImportOpen, setLinkImportOpen] = useState(false);
   const [batchMetadataResult, setBatchMetadataResult] = useState<BatchMetadataEnrichmentResult | null>(null);
   const [tabs, setTabs] = useState<WorkspaceTab[]>(initialWorkspaceTabs);
   const [activeTabId, setActiveTabId] = useState(() => chooseInitialWorkspaceTab(initialWorkspaceTabs, initialWorkspaceSession.activeTabId));
   const [readerNavigationRequest, setReaderNavigationRequest] = useState<ReaderNavigationRequest | null>(null);
   const [addLiteratureMenuOpen, setAddLiteratureMenuOpen] = useState(false);
-  const [onboardingMode, setOnboardingMode] = useState<OnboardingMode>(null);
+  const [onboardingMode, setOnboardingMode] = useState<OnboardingMode>(() =>
+    initialReaderTourPending || readOnboardingStatus() ? null : "intro"
+  );
   const [onboardingStepIndex, setOnboardingStepIndex] = useState(0);
   const [readerTourPending, setReaderTourPending] = useState<OnboardingReaderPending | null>(initialReaderTourPending);
   const [agentOpen, setAgentOpen] = useState(false);
@@ -131,10 +128,14 @@ export default function App() {
   activeTabRef.current = activeTab;
   const isReadingView = activeTab.kind === "paper";
   const isLibraryView = activeTab.kind === "library";
-  const knowledgeModeEnabled = workspaceMode === "knowledge";
   const activePaperTabId = activeTab.kind === "paper" ? activeTab.paperId : null;
-  const onboardingSteps = useMemo(() => onboardingStepsForMode(onboardingMode, knowledgeModeEnabled), [knowledgeModeEnabled, onboardingMode]);
+  const onboardingSteps = onboardingStepsForMode(onboardingMode);
   const activeOnboardingStep = onboardingSteps[onboardingStepIndex] ?? null;
+  const [tourPaperId, setTourPaperId] = useState<string | null>(null);
+  const tourPaper = tabs.find((tab) => tab.kind === "paper" && tab.id === tourPaperId)
+    ?? tabs.find((tab) => tab.kind === "paper");
+  const needsPaper = activeOnboardingStep?.id === "open-paper" && !tourPaper;
+  const showAgent = activeOnboardingStep ? Boolean(activeOnboardingStep.requiresAgent) : agentOpen;
   const libraryCounts = libraryHealth?.counts;
   const counts = useMemo(
     () => ({
@@ -155,14 +156,15 @@ export default function App() {
     };
   }, [collectionFilter, tagFilter, query]);
 
-  function startOnboarding(mode: OnboardingRunMode, stepId?: string) {
+  function startOnboarding(mode: OnboardingRunMode) {
+    setTourPaperId(activeTab.kind === "paper" ? activeTab.id : null);
     setSettingsOpen(false);
     setLinkImportOpen(false);
     setAddLiteratureMenuOpen(false);
     setReaderTourPending(null);
     writeOnboardingReaderPending(null);
     setOnboardingMode(mode);
-    setOnboardingStepIndex(stepId ? onboardingStepIndexForId(mode, stepId, knowledgeModeEnabled) : 0);
+    setOnboardingStepIndex(0);
   }
 
   function replayOnboarding() {
@@ -213,16 +215,15 @@ export default function App() {
     writeOnboardingReaderPending(pending);
     setSettingsOpen(false);
     setOnboardingMode(null);
-    setMessage("阅读器指引已暂存。导入并打开一篇论文后，会自动继续介绍阅读器功能。");
   }
 
   function nextOnboardingStep() {
     if (onboardingMode !== "brief" && onboardingMode !== "detailed") {
       return;
     }
-    const current = onboardingSteps[onboardingStepIndex];
-    if (current?.requiresPaper && onboardingMode === "detailed" && !tabs.some((tab) => tab.kind === "paper")) {
-      pauseReaderOnboarding(current);
+    if (needsPaper) {
+      pauseReaderOnboarding(onboardingSteps[onboardingStepIndex + 1]);
+      if (!papers.length) setAddLiteratureMenuOpen(true);
       return;
     }
     if (onboardingStepIndex >= onboardingSteps.length - 1) {
@@ -284,50 +285,13 @@ export default function App() {
 
   useEffect(() => {
     api.getSettings()
-      .then((value) => {
-        const next = { ...emptySettings, ...value };
-        applyUiPreferences(next);
-        setWorkspaceMode(Object.prototype.hasOwnProperty.call(value, "workspaceMode") ? value.workspaceMode ?? null : "knowledge");
-      })
+      .then((value) => applyUiPreferences({ ...emptySettings, ...value }))
       .catch((error) => {
         applyUiPreferences(emptySettings);
-        setWorkspaceMode("knowledge");
         setMessage(error instanceof Error ? error.message : String(error));
       });
-  }, []);
-
-  useEffect(() => {
-    if (workspaceMode === undefined || workspaceMode === null) {
-      return;
-    }
     refresh().catch((error) => setMessage(error.message));
-  }, [workspaceMode]);
-
-  useEffect(() => {
-    if (workspaceMode && onboardingMode === null && !readerTourPending && !readOnboardingStatus()) {
-      setOnboardingMode("intro");
-    }
-  }, [onboardingMode, readerTourPending, workspaceMode]);
-
-  function applySettings(settings: Settings) {
-    applyUiPreferences(settings);
-    if (settings.workspaceMode === "reading" || settings.workspaceMode === "knowledge") {
-      setWorkspaceMode(settings.workspaceMode);
-    }
-  }
-
-  async function chooseWorkspaceMode(mode: WorkspaceMode) {
-    setWorkspaceModeSaving(true);
-    try {
-      await api.saveWorkspaceMode(mode);
-      setWorkspaceMode(mode);
-      setOnboardingMode("intro");
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      setWorkspaceModeSaving(false);
-    }
-  }
+  }, []);
 
   // Close add-literature dropdown when clicking outside its container
   useEffect(() => {
@@ -347,63 +311,44 @@ export default function App() {
   }, [tabs, activeTabId]);
 
   useEffect(() => {
-    if (onboardingMode !== "brief" && onboardingMode !== "detailed") {
-      return;
-    }
     const step = activeOnboardingStep;
-    if (!step) {
-      return;
-    }
-    if (step.requiresSettings) {
-      if (!settingsOpen) {
-        setSettingsOpen(true);
-      }
-      return;
-    }
-    if (settingsOpen) {
-      setSettingsOpen(false);
-    }
-    if (step.requiresTab === "library" && activeTab.kind !== "library") {
+    if (!step?.requiresTab || step.requiresTab === activeTab.kind) return;
+    if (step.requiresTab === "library") {
       activateTab(LIBRARY_TAB);
-      return;
-    }
-    if (step.requiresTab === "discovery" && activeTab.kind !== "discovery") {
+    } else if (step.requiresTab === "discovery") {
       activateTab(DISCOVERY_TAB);
-      return;
-    }
-    if (step.requiresTab === "paper") {
-      const firstPaperTab = tabs.find((tab): tab is Extract<WorkspaceTab, { kind: "paper" }> => tab.kind === "paper");
-      if (firstPaperTab && activeTab.id !== firstPaperTab.id) {
-        activateTab(firstPaperTab);
-        return;
-      }
-      if (!firstPaperTab && step.requiresPaper && onboardingMode === "detailed") {
+    } else if (tourPaper && tourPaper.kind === "paper") {
+      const paperId = tourPaper.paperId;
+      let cancelled = false;
+      api.getPaper(paperId).then((paper) => {
+        if (cancelled) return;
+        setSelected(paper);
+        setActiveTabId(tourPaper.id);
+      }).catch(() => {
+        if (cancelled) return;
         pauseReaderOnboarding(step);
-      }
+        setMessage("暂时无法打开这篇论文。请在文献库中打开一篇论文，继续阅读器指引。");
+      });
+      return () => { cancelled = true; };
+    } else {
+      pauseReaderOnboarding(step);
     }
-  }, [
-    onboardingMode,
-    activeOnboardingStep?.id,
-    activeTab.id,
-    activeTab.kind,
-    tabs,
-    settingsOpen
-  ]);
+  }, [activeOnboardingStep, activeTab.kind, tourPaper]);
 
   useEffect(() => {
-    if (!readerTourPending || onboardingMode) {
+    if (!readerTourPending || onboardingMode || settingsOpen || linkImportOpen) {
       return;
     }
     if (activeTab.kind !== "paper" || !selected || selected.id !== activePaperTabId) {
       return;
     }
     const pending = readerTourPending;
+    setTourPaperId(activeTab.id);
     setReaderTourPending(null);
     writeOnboardingReaderPending(null);
     setOnboardingMode(pending.mode);
-    setOnboardingStepIndex(onboardingStepIndexForId(pending.mode, pending.stepId, knowledgeModeEnabled));
-    setMessage("已继续阅读器新手指引。");
-  }, [readerTourPending, onboardingMode, activeTab.kind, activeTab.id, activePaperTabId, selected?.id]);
+    setOnboardingStepIndex(onboardingStepIndexForId(pending.mode, pending.stepId));
+  }, [readerTourPending, onboardingMode, settingsOpen, linkImportOpen, activeTab.kind, activeTab.id, activePaperTabId, selected?.id]);
 
   useEffect(() => {
     const hasMessage = message.trim().length > 0;
@@ -781,7 +726,7 @@ export default function App() {
       ) {
         document.documentElement.dataset.focusSource = "keyboard";
       }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "j") {
+      if (!onboardingMode && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "j") {
         event.preventDefault();
         setAgentOpen((prev) => !prev);
       }
@@ -792,7 +737,7 @@ export default function App() {
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, []);
+  }, [onboardingMode]);
 
   async function handleAgentCitationClick(citation: AgentCitation) {
     if (!citation.paperId) {
@@ -858,11 +803,10 @@ export default function App() {
 
   const agentDrawerElement = (
     <AgentDrawer
-      open={agentOpen}
+      open={showAgent}
       docked={effectiveAgentDocked}
       dockSide={renderLeftDockedAgent ? "left" : "right"}
       width={agentWidth}
-      knowledgeModeEnabled={knowledgeModeEnabled}
       activeScope={activeWorkspaceScope}
       liveReaderContext={liveReaderContext}
       liveLibraryContext={liveLibraryContext}
@@ -908,6 +852,7 @@ export default function App() {
               type="button"
               className={`chrome-nav-link ${activeTab.kind === "discovery" ? "active" : ""}`}
               onClick={() => activateTab(DISCOVERY_TAB)}
+              data-tour-id="chrome-discovery"
               title="外部文献发现"
             >
               <Search size={14} />
@@ -963,7 +908,7 @@ export default function App() {
           )}
           <button
             type="button"
-            className={`chrome-action-btn chrome-action-btn--ai${agentOpen ? " active" : ""}`}
+            className={`chrome-action-btn chrome-action-btn--ai${showAgent ? " active" : ""}`}
             data-tour-id="chrome-agent"
             onClick={isReadingView ? handleToggleReaderLeftAi : () => setAgentOpen((prev) => !prev)}
             title="AI 助手 (Ctrl/Cmd + J)"
@@ -1074,8 +1019,7 @@ export default function App() {
         ) : activeTab.kind === "discovery" ? (
           <DiscoveryWorkspace
             busy={busy}
-            knowledgeModeEnabled={knowledgeModeEnabled}
-            onboardingTargetId={activeOnboardingStep?.targetId ?? null}
+            onboardingTargetId={activeOnboardingStep?.targetId ?? (readerTourPending ? "discovery-search" : null)}
             pendingPapertableOpen={pendingPapertableOpen}
             run={run}
             setMessage={setMessage}
@@ -1087,15 +1031,14 @@ export default function App() {
         ) : activeTab.kind === "paper" && selected && selected.id === activeTab.paperId ? (
           <PaperWorkspace
             key={selected.id}
-            knowledgeModeEnabled={knowledgeModeEnabled}
             paper={selected}
             downloadingFileIds={downloadingMendeleyKeys
               .filter((key) => key.startsWith(`${selected.id}:`))
               .map((key) => Number(key.split(":")[1]))
               .filter((id) => Number.isFinite(id))}
             navigationRequest={readerNavigationRequest?.paperId === selected.id ? readerNavigationRequest : null}
-            onboardingStepId={activeOnboardingStep?.requiresPaper ? activeOnboardingStep.id : null}
-            leftAiOpen={isReadingView && agentOpen && readerAiDockedLeft}
+            onboardingStepId={activeOnboardingStep?.requiresTab === "paper" ? activeOnboardingStep.id : null}
+            leftAiOpen={isReadingView && showAgent && readerAiDockedLeft}
             onToggleLeftAi={handleToggleReaderLeftAi}
             onDownloadMendeleyFile={async (fileId, fileName) => {
               await startMendeleyFileDownload(selected.id, fileId, fileName);
@@ -1115,11 +1058,14 @@ export default function App() {
         )}
       </main>
 
-      {settingsOpen && (
+      {(settingsOpen || activeOnboardingStep?.requiresSettings) && (
         <SettingsDialog
-          onClose={() => setSettingsOpen(false)}
+          onClose={() => {
+            setSettingsOpen(false);
+            if (activeOnboardingStep?.requiresSettings) nextOnboardingStep();
+          }}
           onLibraryChanged={() => refresh().catch((error) => setMessage(error.message))}
-          onSettingsChanged={applySettings}
+          onSettingsChanged={applyUiPreferences}
           onReplayOnboarding={replayOnboarding}
           setMessage={setMessage}
         />
@@ -1131,10 +1077,14 @@ export default function App() {
           onSubmit={(value) => importLink(value).catch((error) => setMessage(error.message))}
         />
       )}
-      {workspaceMode === null && <WorkspaceModeChooser saving={workspaceModeSaving} onSelect={(mode) => void chooseWorkspaceMode(mode)} />}
       <OnboardingTour
-        mode={workspaceMode ? onboardingMode : null}
-        knowledgeModeEnabled={knowledgeModeEnabled}
+        mode={settingsOpen ? null : onboardingMode}
+        onConfigure={activeOnboardingStep?.id === "ai-service" ? () => setSettingsOpen(true) : undefined}
+        onDiscover={needsPaper && !papers.length ? () => {
+          pauseReaderOnboarding(onboardingSteps[onboardingStepIndex + 1]);
+          activateTab(DISCOVERY_TAB);
+        } : undefined}
+        paperAction={needsPaper ? (papers.length ? "去打开论文" : "去添加论文") : undefined}
         steps={onboardingSteps}
         stepIndex={onboardingStepIndex}
         onStart={startOnboarding}

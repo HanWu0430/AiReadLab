@@ -167,15 +167,15 @@ export function SettingsDialog({
   useEffect(() => {
     async function load() {
       try {
-        const [value, oauthStatus, history, diagnostics, nextKnowledgeSummary] = await Promise.all([
+        const [value, oauthStatus, history, diagnostics, nextKnowledgeSummary, nextEmbeddingStatus] = await Promise.all([
           api.getSettings(),
           api.getMendeleyOAuthStatus(),
           api.getSyncHistory(),
           api.getSyncDiagnostics(),
-          api.getKnowledgeDataSummary().catch(() => null)
+          api.getKnowledgeDataSummary().catch(() => null),
+          api.getKnowledgeEmbeddingStatus().catch(() => null)
         ]);
         const next = { ...emptySettings, ...value };
-        const nextEmbeddingStatus = next.workspaceMode === "reading" ? null : await api.getKnowledgeEmbeddingStatus().catch(() => null);
         setSettings(next);
         onSettingsChanged(next);
         setZoteroPath(next.zoteroPath ?? "");
@@ -667,8 +667,8 @@ export function SettingsDialog({
             </aside>
             <div className="settings-content" ref={contentRef}>
               <div className="settings-cards-stack">
-                <section className="settings-card" data-tour-id="settings-basic" ref={(element) => { sectionRefs.current.basic = element; }}>
-                  <div className="settings-card-header">
+                <section className="settings-card" ref={(element) => { sectionRefs.current.basic = element; }}>
+                  <div className="settings-card-header" data-tour-id="settings-basic">
                     <div>
                       <h3>文献库联动</h3>
                       <p>当前仅做只读同步，不写回 Zotero 或 Mendeley。</p>
@@ -929,8 +929,8 @@ export function SettingsDialog({
                   </div>
                 </section>
 
-                <section className="settings-card" data-tour-id="settings-ui">
-                  <div className="settings-card-header">
+                <section className="settings-card">
+                  <div className="settings-card-header" data-tour-id="settings-ui">
                     <div>
                       <h3>界面偏好</h3>
                       <p>调整工作台字体、字号、控件密度和整体色彩风格。保存后立即生效。</p>
@@ -941,38 +941,10 @@ export function SettingsDialog({
                     </button>
                   </div>
                   <div className="settings-grid">
-                    <div className="workspace-mode-settings wide-field">
-                      <div>
-                        <strong>工作模式</strong>
-                        <span>切换不会删除数据，基础阅读模式只会停止加载和维护知识库能力。</span>
-                      </div>
-                      <div className="workspace-mode-segmented" role="radiogroup" aria-label="工作模式">
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={(settings.workspaceMode ?? "knowledge") === "reading"}
-                          className={(settings.workspaceMode ?? "knowledge") === "reading" ? "selected" : ""}
-                          onClick={() => setSettings({ ...settings, workspaceMode: "reading" })}
-                        >
-                          基础阅读
-                          <small>发现、管理、阅读、批注、翻译、单篇问答、报告</small>
-                        </button>
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={(settings.workspaceMode ?? "knowledge") === "knowledge"}
-                          className={(settings.workspaceMode ?? "knowledge") === "knowledge" ? "selected" : ""}
-                          onClick={() => setSettings({ ...settings, workspaceMode: "knowledge" })}
-                        >
-                          知识库研究
-                          <small>额外启用知识块、Embedding、跨文献检索和研究问答</small>
-                        </button>
-                      </div>
-                    </div>
                     <div className="knowledge-data-settings wide-field">
                       <div>
                         <strong>知识库数据</strong>
-                        <span>基础模式会保留这些数据，切回知识库模式后可继续使用。</span>
+                        <span>AI 助手从本地索引中查找论文、批注和报告里的相关段落。</span>
                       </div>
                       <div className="knowledge-data-metrics">
                         <span><strong>{knowledgeDataSummary?.chunks ?? 0}</strong>知识块</span>
@@ -1026,7 +998,7 @@ export function SettingsDialog({
                   </div>
                 </section>
 
-                <section className="settings-card" data-tour-id="settings-ai" ref={(element) => { sectionRefs.current.ai = element; }}>
+                <section className="settings-card" ref={(element) => { sectionRefs.current.ai = element; }}>
                   <div className="settings-card-header">
                     <div>
                       <h3>AI 服务与多模型路由</h3>
@@ -1035,324 +1007,320 @@ export function SettingsDialog({
                   </div>
                   <div className="settings-grid">
                     <MemoProviderHubPanel setMessage={setMessage} />
-                    <label>
+                    <label data-tour-id="settings-language">
                       默认翻译语言
                       <input value={settings.defaultLanguage ?? ""} onChange={(event) => setSettings({ ...settings, defaultLanguage: event.target.value })} />
                     </label>
                   </div>
                 </section>
 
-                {(settings.workspaceMode ?? "knowledge") === "knowledge" && (
-                  <>
-                    <section className="settings-card" data-tour-id="settings-embedding">
-                      <div className="settings-card-header">
-                        <div>
-                          <h3>Embedding / 语义索引设置</h3>
-                          <p>用于语义检索和 RAG。点击“生成/更新”时会调用当前配置的服务生成向量；选择“本地服务”可离线生成轻量索引。</p>
-                        </div>
-                      </div>
-                      <div className="settings-grid">
-                        <label>
-                          Embedding 接口
-                          <select
-                            value={settings.embeddingProvider ?? "openai_compatible"}
-                            onChange={(event) => setSettings({ ...settings, embeddingProvider: event.target.value as Settings["embeddingProvider"] })}
-                          >
-                            <option value="openai_compatible">OpenAI-compatible / API 中转</option>
-                            <option value="ollama">Ollama</option>
-                            <option value="local">本地轻量索引（离线）</option>
-                            <option value="disabled">暂不启用</option>
-                          </select>
-                        </label>
-                        <label>
-                          Embedding Base URL
-                          <input
-                            value={settings.embeddingBaseUrl ?? ""}
-                            placeholder="https://api.example.com/v1"
-                            onChange={(event) => setSettings({ ...settings, embeddingBaseUrl: event.target.value })}
-                          />
-                        </label>
-                        <label>
-                          Embedding API key
-                          <input
-                            type="password"
-                            placeholder={settings.embeddingApiKeySet ? "已保存，留空则不修改" : "API 中转或云模型需要时填写"}
-                            value={settings.embeddingApiKey ?? ""}
-                            onChange={(event) => setSettings({ ...settings, embeddingApiKey: event.target.value })}
-                          />
-                        </label>
-                        <label>
-                          Embedding 模型
-                          <input
-                            value={settings.embeddingModel ?? ""}
-                            placeholder="qwen3-embedding:0.6b / bge-m3 / text-embedding-3-small"
-                            onChange={(event) => setSettings({ ...settings, embeddingModel: event.target.value })}
-                          />
-                        </label>
-                        <label>
-                          向量维度
-                          <input
-                            type="number"
-                            min={1}
-                            max={100000}
-                            value={settings.embeddingDimension ?? 1536}
-                            onChange={(event) => setSettings({ ...settings, embeddingDimension: Number(event.target.value) || 1536 })}
-                          />
-                        </label>
-                        <label>
-                          Embedding 路径
-                          <input
-                            value={settings.embeddingPath ?? "/embeddings"}
-                            placeholder="/embeddings"
-                            onChange={(event) => setSettings({ ...settings, embeddingPath: event.target.value })}
-                          />
-                        </label>
-                        <label>
-                          批处理数量
-                          <input
-                            type="number"
-                            min={1}
-                            max={256}
-                            value={settings.embeddingBatchSize ?? 32}
-                            onChange={(event) => setSettings({ ...settings, embeddingBatchSize: Number(event.target.value) || 32 })}
-                          />
-                        </label>
-                        <label>
-                          自动增量更新策略
-                          <select
-                            value={settings.embeddingAutoIndex ?? "local_only"}
-                            onChange={(event) => setSettings({ ...settings, embeddingAutoIndex: event.target.value as Settings["embeddingAutoIndex"] })}
-                          >
-                            <option value="local_only">仅本地/局域网模型自动更新（推荐）</option>
-                            <option value="always">所有模型变更后自动更新</option>
-                            <option value="off">关闭（仅手动生成）</option>
-                          </select>
-                        </label>
-                        <label className="wide-field">
-                          Query 检索指令前缀（可选）
-                          <input
-                            value={settings.embeddingQueryInstruction ?? ""}
-                            placeholder="留空则对 Qwen3-Embedding 自动补全学术检索指令"
-                            onChange={(event) => setSettings({ ...settings, embeddingQueryInstruction: event.target.value })}
-                          />
-                        </label>
-                        <div className="embedding-status-panel wide-field">
-                          <div>
-                            <strong>
-                              {embeddingDraftDiffersFromSaved
-                                ? embeddingDraftTestPassed
-                                  ? "当前配置测试通过，等待保存"
-                                  : "当前 Embedding 配置尚未保存"
-                                : embeddingStatus
-                                  ? knowledgeEmbeddingStatusLabel(embeddingStatus)
-                                  : "语义索引：尚未加载"}
-                            </strong>
-                            <span
-                              className={
-                                embeddingDraftDiffersFromSaved
-                                  ? "embedding-configuration-notice"
-                                  : embeddingStatus?.configurationError
-                                    ? "embedding-configuration-error"
-                                    : undefined
-                              }
-                            >
-                              {embeddingDraftDiffersFromSaved
-                                ? embeddingDraftTestPassed
-                                  ? `${embeddingTest?.model ?? settings.embeddingModel ?? "Embedding"} 已测试通过，点击“保存并生成”即可应用配置并建立新索引。`
-                                  : "这里展示的是尚未保存的表单配置；测试可直接使用草稿，索引生成前会先自动保存。"
-                                : embeddingStatus?.configurationError
-                                  ? embeddingStatus.configurationError
-                                  : embeddingStatus
-                                    ? `${embeddingStatus.provider} / ${embeddingStatus.model || "未填写模型"} · ${embeddingStatus.dimension} 维 · 失败 ${embeddingStatus.failed} · 过期 ${embeddingStatus.staleEmbeddings}`
-                                    : "保存配置后可在这里查看知识块向量索引覆盖情况。"}
-                            </span>
-                            {embeddingStatus && embeddingStatus.chunks > 0 && (
-                              <div className="embedding-progress-wrap" aria-label="语义索引覆盖进度">
-                                <div className="embedding-progress-track">
-                                  <div
-                                    className="embedding-progress-bar"
-                                    style={{
-                                      width: `${Math.min(100, Math.round((embeddingStatus.embedded / Math.max(1, embeddingStatus.chunks)) * 100))}%`
-                                    }}
-                                  />
-                                </div>
-                                <small className="embedding-progress-meta">
-                                  {embeddingRebuildProgress
-                                    ? `第 ${embeddingRebuildProgress.batch} 批处理中 · 已新增 ${embeddingRebuildProgress.generated} · 剩余 ${embeddingRebuildProgress.remaining}`
-                                    : `已向量化 ${embeddingStatus.embedded}/${embeddingStatus.chunks} 块 (${Math.round((embeddingStatus.embedded / Math.max(1, embeddingStatus.chunks)) * 100)}%)`}
-                                </small>
-                              </div>
-                            )}
-                          </div>
-                          <div className="embedding-status-actions">
-                            <button className="text-button" type="button" onClick={testEmbeddingConnection} disabled={embeddingTesting || embeddingRebuilding}>
-                              {embeddingTesting ? <Loader2 size={14} className="spin" /> : <CheckCircle2 size={14} />}
-                              测试 Embedding
-                            </button>
-                            <button className="text-button" type="button" onClick={refreshEmbeddingStatus} disabled={embeddingRebuilding}>
-                              <RefreshCw size={14} />
-                              刷新状态
-                            </button>
-                            {embeddingRebuilding ? (
-                              <button
-                                className="secondary-action"
-                                type="button"
-                                onClick={stopRebuildEmbeddingIndex}
-                              >
-                                <Loader2 size={14} className="spin" />
-                                停止生成
-                              </button>
-                            ) : (
-                              <button
-                                className="primary-action"
-                                type="button"
-                                onClick={rebuildEmbeddingIndex}
-                                disabled={Boolean(embeddingDraftConfigurationError)}
-                                title={embeddingDraftConfigurationError || (embeddingDraftDiffersFromSaved ? "保存当前配置并生成语义索引" : "自动分批补齐全部未向量化知识块")}
-                              >
-                                <Sparkles size={14} />
-                                {embeddingDraftDiffersFromSaved ? "保存并生成" : "生成/更新"}
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                        {!embeddingDraftDiffersFromSaved && embeddingStatus?.failedSamples && embeddingStatus.failedSamples.length > 0 && (
-                          <div className="embedding-failure-list wide-field">
-                            <strong>最近索引失败样例</strong>
-                            {embeddingStatus.failedSamples.map((sample) => (
-                              <article key={sample.chunkId}>
-                                <span>
-                                  {sample.paperTitle} · {sample.title || sample.sourceType || "知识块"}
-                                </span>
-                                <small>{sample.error}</small>
-                              </article>
-                            ))}
-                          </div>
-                        )}
-                        {embeddingTest && (
-                          <div className={`llm-test-result wide-field ${embeddingTest.ok ? (embeddingTest.dimensionMatched === false ? "warning" : "ok") : "error"}`}>
-                            <div className="llm-test-heading">
-                              {embeddingTest.ok ? <CheckCircle2 size={16} /> : <X size={16} />}
-                              <strong>{embeddingTest.ok ? (embeddingTest.dimensionMatched === false ? "Embedding 测试通过，维度需调整" : "Embedding 测试通过") : "Embedding 测试失败"}</strong>
-                              <span>{embeddingTest.elapsedMs > 0 ? `${embeddingTest.elapsedMs} ms` : "未完成请求"}</span>
+                <section className="settings-card">
+                  <div className="settings-card-header" data-tour-id="settings-embedding">
+                    <div>
+                      <h3>Embedding / 语义索引设置</h3>
+                      <p>用于语义检索和 RAG。点击“生成/更新”时会调用当前配置的服务生成向量；选择“本地服务”可离线生成轻量索引。</p>
+                    </div>
+                  </div>
+                  <div className="settings-grid">
+                    <label>
+                      Embedding 接口
+                      <select
+                        value={settings.embeddingProvider ?? "openai_compatible"}
+                        onChange={(event) => setSettings({ ...settings, embeddingProvider: event.target.value as Settings["embeddingProvider"] })}
+                      >
+                        <option value="openai_compatible">OpenAI-compatible / API 中转</option>
+                        <option value="ollama">Ollama</option>
+                        <option value="local">本地轻量索引（离线）</option>
+                        <option value="disabled">暂不启用</option>
+                      </select>
+                    </label>
+                    <label>
+                      Embedding Base URL
+                      <input
+                        value={settings.embeddingBaseUrl ?? ""}
+                        placeholder="https://api.example.com/v1"
+                        onChange={(event) => setSettings({ ...settings, embeddingBaseUrl: event.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Embedding API key
+                      <input
+                        type="password"
+                        placeholder={settings.embeddingApiKeySet ? "已保存，留空则不修改" : "API 中转或云模型需要时填写"}
+                        value={settings.embeddingApiKey ?? ""}
+                        onChange={(event) => setSettings({ ...settings, embeddingApiKey: event.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Embedding 模型
+                      <input
+                        value={settings.embeddingModel ?? ""}
+                        placeholder="qwen3-embedding:0.6b / bge-m3 / text-embedding-3-small"
+                        onChange={(event) => setSettings({ ...settings, embeddingModel: event.target.value })}
+                      />
+                    </label>
+                    <label>
+                      向量维度
+                      <input
+                        type="number"
+                        min={1}
+                        max={100000}
+                        value={settings.embeddingDimension ?? 1536}
+                        onChange={(event) => setSettings({ ...settings, embeddingDimension: Number(event.target.value) || 1536 })}
+                      />
+                    </label>
+                    <label>
+                      Embedding 路径
+                      <input
+                        value={settings.embeddingPath ?? "/embeddings"}
+                        placeholder="/embeddings"
+                        onChange={(event) => setSettings({ ...settings, embeddingPath: event.target.value })}
+                      />
+                    </label>
+                    <label>
+                      批处理数量
+                      <input
+                        type="number"
+                        min={1}
+                        max={256}
+                        value={settings.embeddingBatchSize ?? 32}
+                        onChange={(event) => setSettings({ ...settings, embeddingBatchSize: Number(event.target.value) || 32 })}
+                      />
+                    </label>
+                    <label>
+                      自动增量更新策略
+                      <select
+                        value={settings.embeddingAutoIndex ?? "local_only"}
+                        onChange={(event) => setSettings({ ...settings, embeddingAutoIndex: event.target.value as Settings["embeddingAutoIndex"] })}
+                      >
+                        <option value="local_only">仅本地/局域网模型自动更新（推荐）</option>
+                        <option value="always">所有模型变更后自动更新</option>
+                        <option value="off">关闭（仅手动生成）</option>
+                      </select>
+                    </label>
+                    <label className="wide-field">
+                      Query 检索指令前缀（可选）
+                      <input
+                        value={settings.embeddingQueryInstruction ?? ""}
+                        placeholder="留空则对 Qwen3-Embedding 自动补全学术检索指令"
+                        onChange={(event) => setSettings({ ...settings, embeddingQueryInstruction: event.target.value })}
+                      />
+                    </label>
+                    <div className="embedding-status-panel wide-field">
+                      <div>
+                        <strong>
+                          {embeddingDraftDiffersFromSaved
+                            ? embeddingDraftTestPassed
+                              ? "当前配置测试通过，等待保存"
+                              : "当前 Embedding 配置尚未保存"
+                            : embeddingStatus
+                              ? knowledgeEmbeddingStatusLabel(embeddingStatus)
+                              : "语义索引：尚未加载"}
+                        </strong>
+                        <span
+                          className={
+                            embeddingDraftDiffersFromSaved
+                              ? "embedding-configuration-notice"
+                              : embeddingStatus?.configurationError
+                                ? "embedding-configuration-error"
+                                : undefined
+                          }
+                        >
+                          {embeddingDraftDiffersFromSaved
+                            ? embeddingDraftTestPassed
+                              ? `${embeddingTest?.model ?? settings.embeddingModel ?? "Embedding"} 已测试通过，点击“保存并生成”即可应用配置并建立新索引。`
+                              : "这里展示的是尚未保存的表单配置；测试可直接使用草稿，索引生成前会先自动保存。"
+                            : embeddingStatus?.configurationError
+                              ? embeddingStatus.configurationError
+                              : embeddingStatus
+                                ? `${embeddingStatus.provider} / ${embeddingStatus.model || "未填写模型"} · ${embeddingStatus.dimension} 维 · 失败 ${embeddingStatus.failed} · 过期 ${embeddingStatus.staleEmbeddings}`
+                                : "保存配置后可在这里查看知识块向量索引覆盖情况。"}
+                        </span>
+                        {embeddingStatus && embeddingStatus.chunks > 0 && (
+                          <div className="embedding-progress-wrap" aria-label="语义索引覆盖进度">
+                            <div className="embedding-progress-track">
+                              <div
+                                className="embedding-progress-bar"
+                                style={{
+                                  width: `${Math.min(100, Math.round((embeddingStatus.embedded / Math.max(1, embeddingStatus.chunks)) * 100))}%`
+                                }}
+                              />
                             </div>
-                            <p>{embeddingTest.message}</p>
-                            <div className="llm-test-meta">
-                              {embeddingTest.provider && <span>接口：{embeddingTest.provider}</span>}
-                              {embeddingTest.model && <span>模型：{embeddingTest.model}</span>}
-                              {embeddingTest.dimension && <span>实际维度：{embeddingTest.dimension}</span>}
-                              {embeddingTest.configuredDimension && <span>配置维度：{embeddingTest.configuredDimension}</span>}
-                            </div>
-                            {embeddingTest.ok && embeddingTest.dimensionMatched === false && embeddingTest.dimension && (
-                              <div className="llm-test-actions">
-                                <button
-                                  className="secondary-action"
-                                  type="button"
-                                  onClick={() => setSettings({ ...settings, embeddingDimension: embeddingTest.dimension })}
-                                >
-                                  套用实际维度
-                                </button>
-                              </div>
-                            )}
+                            <small className="embedding-progress-meta">
+                              {embeddingRebuildProgress
+                                ? `第 ${embeddingRebuildProgress.batch} 批处理中 · 已新增 ${embeddingRebuildProgress.generated} · 剩余 ${embeddingRebuildProgress.remaining}`
+                                : `已向量化 ${embeddingStatus.embedded}/${embeddingStatus.chunks} 块 (${Math.round((embeddingStatus.embedded / Math.max(1, embeddingStatus.chunks)) * 100)}%)`}
+                            </small>
                           </div>
                         )}
                       </div>
-                    </section>
-
-                    <section className="settings-card" data-tour-id="settings-reranker">
-                      <div className="settings-card-header">
-                        <div>
-                          <h3>Reranker / 两阶段精排设置（可选）</h3>
-                          <p>接入兼容 `/v1/rerank` 的交叉编码重排服务（如工作站部署的 Qwen3-Reranker-0.6B），对混合召回候选二次打分；网络不可达时自动回退 RRF。</p>
-                        </div>
+                      <div className="embedding-status-actions">
+                        <button className="text-button" type="button" onClick={testEmbeddingConnection} disabled={embeddingTesting || embeddingRebuilding}>
+                          {embeddingTesting ? <Loader2 size={14} className="spin" /> : <CheckCircle2 size={14} />}
+                          测试 Embedding
+                        </button>
+                        <button className="text-button" type="button" onClick={refreshEmbeddingStatus} disabled={embeddingRebuilding}>
+                          <RefreshCw size={14} />
+                          刷新状态
+                        </button>
+                        {embeddingRebuilding ? (
+                          <button
+                            className="secondary-action"
+                            type="button"
+                            onClick={stopRebuildEmbeddingIndex}
+                          >
+                            <Loader2 size={14} className="spin" />
+                            停止生成
+                          </button>
+                        ) : (
+                          <button
+                            className="primary-action"
+                            type="button"
+                            onClick={rebuildEmbeddingIndex}
+                            disabled={Boolean(embeddingDraftConfigurationError)}
+                            title={embeddingDraftConfigurationError || (embeddingDraftDiffersFromSaved ? "保存当前配置并生成语义索引" : "自动分批补齐全部未向量化知识块")}
+                          >
+                            <Sparkles size={14} />
+                            {embeddingDraftDiffersFromSaved ? "保存并生成" : "生成/更新"}
+                          </button>
+                        )}
                       </div>
-                      <div className="settings-grid">
-                        <label className="reranker-toggle-field wide-field">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(settings.rerankerEnabled)}
-                            onChange={(event) => setSettings({ ...settings, rerankerEnabled: event.target.checked })}
-                          />
-                          <span>启用两阶段 Reranker 精排</span>
-                        </label>
-                        <label>
-                          Reranker Base URL
-                          <input
-                            value={settings.rerankerBaseUrl ?? ""}
-                            placeholder="http://172.31.170.194:8084/v1"
-                            onChange={(event) => setSettings({ ...settings, rerankerBaseUrl: event.target.value })}
-                          />
-                        </label>
-                        <label>
-                          Reranker API key
-                          <input
-                            type="password"
-                            placeholder={settings.rerankerApiKeySet ? "已保存，留空则不修改" : "同主机留空自动复用 Embedding Key"}
-                            value={settings.rerankerApiKey ?? ""}
-                            onChange={(event) => setSettings({ ...settings, rerankerApiKey: event.target.value })}
-                          />
-                        </label>
-                        <label>
-                          Reranker 模型
-                          <input
-                            value={settings.rerankerModel ?? ""}
-                            placeholder="Qwen3-Reranker-0.6B"
-                            onChange={(event) => setSettings({ ...settings, rerankerModel: event.target.value })}
-                          />
-                        </label>
-                        <label>
-                          Reranker 路径
-                          <input
-                            value={settings.rerankerPath ?? "/rerank"}
-                            placeholder="/rerank"
-                            onChange={(event) => setSettings({ ...settings, rerankerPath: event.target.value })}
-                          />
-                        </label>
-                        <label>
-                          精排候选基准 Top-N
-                          <input
-                            type="number"
-                            min={1}
-                            max={50}
-                            value={settings.rerankerTopN ?? 8}
-                            onChange={(event) => setSettings({ ...settings, rerankerTopN: Number(event.target.value) || 8 })}
-                          />
-                        </label>
-                        <div className="embedding-status-panel wide-field">
-                          <div>
-                            <strong>{settings.rerankerEnabled ? "Reranker 两阶段精排：已启用" : "Reranker 两阶段精排：未启用"}</strong>
+                    </div>
+                    {!embeddingDraftDiffersFromSaved && embeddingStatus?.failedSamples && embeddingStatus.failedSamples.length > 0 && (
+                      <div className="embedding-failure-list wide-field">
+                        <strong>最近索引失败样例</strong>
+                        {embeddingStatus.failedSamples.map((sample) => (
+                          <article key={sample.chunkId}>
                             <span>
-                              {settings.rerankerModel
-                                ? `${settings.rerankerModel} · ${settings.rerankerBaseUrl || "未填写地址"}${settings.rerankerPath || "/rerank"}`
-                                : "填写工作站 Reranker 地址与模型后，可先点击右侧按钮测试连通性与跨语言打分。"}
+                              {sample.paperTitle} · {sample.title || sample.sourceType || "知识块"}
                             </span>
-                          </div>
-                          <div className="embedding-status-actions">
-                            <button className="text-button" type="button" onClick={testRerankerConnection} disabled={rerankerTesting}>
-                              {rerankerTesting ? <Loader2 size={14} className="spin" /> : <CheckCircle2 size={14} />}
-                              测试 Reranker
-                            </button>
-                          </div>
+                            <small>{sample.error}</small>
+                          </article>
+                        ))}
+                      </div>
+                    )}
+                    {embeddingTest && (
+                      <div className={`llm-test-result wide-field ${embeddingTest.ok ? (embeddingTest.dimensionMatched === false ? "warning" : "ok") : "error"}`}>
+                        <div className="llm-test-heading">
+                          {embeddingTest.ok ? <CheckCircle2 size={16} /> : <X size={16} />}
+                          <strong>{embeddingTest.ok ? (embeddingTest.dimensionMatched === false ? "Embedding 测试通过，维度需调整" : "Embedding 测试通过") : "Embedding 测试失败"}</strong>
+                          <span>{embeddingTest.elapsedMs > 0 ? `${embeddingTest.elapsedMs} ms` : "未完成请求"}</span>
                         </div>
-                        {rerankerTest && (
-                          <div className={`llm-test-result wide-field ${rerankerTest.ok ? (rerankerTest.rankingPassed === false ? "warning" : "ok") : "error"}`}>
-                            <div className="llm-test-heading">
-                              {rerankerTest.ok ? <CheckCircle2 size={16} /> : <X size={16} />}
-                              <strong>{rerankerTest.ok ? "Reranker 测试通过" : "Reranker 测试失败"}</strong>
-                              <span>{rerankerTest.elapsedMs > 0 ? `${rerankerTest.elapsedMs} ms` : "未完成请求"}</span>
-                            </div>
-                            <p>{rerankerTest.message}</p>
-                            <div className="llm-test-meta">
-                              {rerankerTest.model && <span>模型：{rerankerTest.model}</span>}
-                              {typeof rerankerTest.topScore === "number" && <span>相关得分：{rerankerTest.topScore.toFixed(4)}</span>}
-                              {typeof rerankerTest.bottomScore === "number" && <span>干扰得分：{rerankerTest.bottomScore.toFixed(4)}</span>}
-                            </div>
+                        <p>{embeddingTest.message}</p>
+                        <div className="llm-test-meta">
+                          {embeddingTest.provider && <span>接口：{embeddingTest.provider}</span>}
+                          {embeddingTest.model && <span>模型：{embeddingTest.model}</span>}
+                          {embeddingTest.dimension && <span>实际维度：{embeddingTest.dimension}</span>}
+                          {embeddingTest.configuredDimension && <span>配置维度：{embeddingTest.configuredDimension}</span>}
+                        </div>
+                        {embeddingTest.ok && embeddingTest.dimensionMatched === false && embeddingTest.dimension && (
+                          <div className="llm-test-actions">
+                            <button
+                              className="secondary-action"
+                              type="button"
+                              onClick={() => setSettings({ ...settings, embeddingDimension: embeddingTest.dimension })}
+                            >
+                              套用实际维度
+                            </button>
                           </div>
                         )}
                       </div>
-                    </section>
-                  </>
-                )}
+                    )}
+                  </div>
+                </section>
+
+                <section className="settings-card">
+                  <div className="settings-card-header" data-tour-id="settings-reranker">
+                    <div>
+                      <h3>Reranker / 两阶段精排设置（可选）</h3>
+                      <p>接入兼容 `/v1/rerank` 的交叉编码重排服务（如工作站部署的 Qwen3-Reranker-0.6B），对混合召回候选二次打分；网络不可达时自动回退 RRF。</p>
+                    </div>
+                  </div>
+                  <div className="settings-grid">
+                    <label className="reranker-toggle-field wide-field">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(settings.rerankerEnabled)}
+                        onChange={(event) => setSettings({ ...settings, rerankerEnabled: event.target.checked })}
+                      />
+                      <span>启用两阶段 Reranker 精排</span>
+                    </label>
+                    <label>
+                      Reranker Base URL
+                      <input
+                        value={settings.rerankerBaseUrl ?? ""}
+                        placeholder="http://172.31.170.194:8084/v1"
+                        onChange={(event) => setSettings({ ...settings, rerankerBaseUrl: event.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Reranker API key
+                      <input
+                        type="password"
+                        placeholder={settings.rerankerApiKeySet ? "已保存，留空则不修改" : "同主机留空自动复用 Embedding Key"}
+                        value={settings.rerankerApiKey ?? ""}
+                        onChange={(event) => setSettings({ ...settings, rerankerApiKey: event.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Reranker 模型
+                      <input
+                        value={settings.rerankerModel ?? ""}
+                        placeholder="Qwen3-Reranker-0.6B"
+                        onChange={(event) => setSettings({ ...settings, rerankerModel: event.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Reranker 路径
+                      <input
+                        value={settings.rerankerPath ?? "/rerank"}
+                        placeholder="/rerank"
+                        onChange={(event) => setSettings({ ...settings, rerankerPath: event.target.value })}
+                      />
+                    </label>
+                    <label>
+                      精排候选基准 Top-N
+                      <input
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={settings.rerankerTopN ?? 8}
+                        onChange={(event) => setSettings({ ...settings, rerankerTopN: Number(event.target.value) || 8 })}
+                      />
+                    </label>
+                    <div className="embedding-status-panel wide-field">
+                      <div>
+                        <strong>{settings.rerankerEnabled ? "Reranker 两阶段精排：已启用" : "Reranker 两阶段精排：未启用"}</strong>
+                        <span>
+                          {settings.rerankerModel
+                            ? `${settings.rerankerModel} · ${settings.rerankerBaseUrl || "未填写地址"}${settings.rerankerPath || "/rerank"}`
+                            : "填写工作站 Reranker 地址与模型后，可先点击右侧按钮测试连通性与跨语言打分。"}
+                        </span>
+                      </div>
+                      <div className="embedding-status-actions">
+                        <button className="text-button" type="button" onClick={testRerankerConnection} disabled={rerankerTesting}>
+                          {rerankerTesting ? <Loader2 size={14} className="spin" /> : <CheckCircle2 size={14} />}
+                          测试 Reranker
+                        </button>
+                      </div>
+                    </div>
+                    {rerankerTest && (
+                      <div className={`llm-test-result wide-field ${rerankerTest.ok ? (rerankerTest.rankingPassed === false ? "warning" : "ok") : "error"}`}>
+                        <div className="llm-test-heading">
+                          {rerankerTest.ok ? <CheckCircle2 size={16} /> : <X size={16} />}
+                          <strong>{rerankerTest.ok ? "Reranker 测试通过" : "Reranker 测试失败"}</strong>
+                          <span>{rerankerTest.elapsedMs > 0 ? `${rerankerTest.elapsedMs} ms` : "未完成请求"}</span>
+                        </div>
+                        <p>{rerankerTest.message}</p>
+                        <div className="llm-test-meta">
+                          {rerankerTest.model && <span>模型：{rerankerTest.model}</span>}
+                          {typeof rerankerTest.topScore === "number" && <span>相关得分：{rerankerTest.topScore.toFixed(4)}</span>}
+                          {typeof rerankerTest.bottomScore === "number" && <span>干扰得分：{rerankerTest.bottomScore.toFixed(4)}</span>}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </section>
               </div>
             </div>
           </div>

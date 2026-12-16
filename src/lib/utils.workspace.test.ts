@@ -226,20 +226,16 @@ describe("QA and onboarding storage helpers", () => {
 
   it("returns mode-specific onboarding steps and safe fallback indices", () => {
     expect(onboardingStepsForMode(null)).toEqual([]);
-    expect(onboardingStepsForMode("brief")[0]?.id).toBe("brief-sidebar");
-    expect(onboardingStepsForMode("detailed")[0]?.id).toBe("detailed-workspace");
-    expect(onboardingStepIndexForId("brief", "brief-settings")).toBeGreaterThan(0);
-    expect(onboardingStepsForMode("brief")[onboardingStepIndexForId("brief", "missing")]?.requiresPaper).toBe(true);
-  });
-
-  it("filters knowledge-only onboarding steps and rewrites shared copy in reading mode", () => {
-    const detailed = onboardingStepsForMode("detailed", false);
-    const ids = detailed.map((step) => step.id);
-
-    expect(ids).toContain("detailed-agent");
-    expect(ids).not.toContain("detailed-settings-embedding");
-    expect(onboardingStepsForMode("detailed", true).map((step) => step.id)).toContain("detailed-settings-embedding");
-    expect(onboardingStepsForMode("brief", false).find((step) => step.id === "brief-settings")?.body).not.toContain("Embedding");
+    for (const mode of ["brief", "detailed"] as const) {
+      const steps = onboardingStepsForMode(mode);
+      expect(steps[0].targetId).toBe("chrome-discovery");
+      expect(new Set(steps.map((step) => step.id)).size).toBe(steps.length);
+      const firstReaderStep = steps.findIndex((step) => step.requiresTab === "paper");
+      expect(steps[firstReaderStep - 1].id).toBe("open-paper");
+      expect(onboardingStepIndexForId(mode, "detailed-reader-nav")).toBe(firstReaderStep);
+      expect(onboardingStepIndexForId(mode, "reader-report")).toBe(steps.length - 1);
+      expect(steps.slice(firstReaderStep).every((step) => step.requiresTab === "paper")).toBe(true);
+    }
   });
 });
 

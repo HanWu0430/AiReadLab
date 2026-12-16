@@ -164,7 +164,7 @@ export function PapertableCanvas({
   }, [activeTable, selectedRowIds]);
 
   return (
-    <section className="pt-canvas" aria-label="AI 文献表画布" data-testid="papertable-canvas">
+    <section className="pt-canvas" data-tour-id="discovery-table" aria-label="AI 文献表画布" data-testid="papertable-canvas">
       <header className="pt-canvas-header">
         <div className="pt-file-tabs" role="tablist" aria-label="文献表文件标签">
           <button

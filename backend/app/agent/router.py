@@ -220,11 +220,8 @@ def list_agent_skills_endpoint(
     scope: str | None = None,
     includeDisabled: bool = True,
 ) -> dict[str, Any]:
-    from backend.app import main as main_app
-
     init_db()
     with connect() as conn:
-        knowledge_mode_enabled = main_app._knowledge_mode_enabled(conn)
         skills = load_all_skills(conn)
     filtered = []
     for s in skills:
@@ -233,7 +230,7 @@ def list_agent_skills_endpoint(
         if scope and scope not in s.scopes:
             continue
         api_item = s.to_api(include_body=True)
-        api_item["eligibleInCurrentMode"] = not (s.requires_knowledge_mode and not knowledge_mode_enabled)
+        api_item["eligibleInCurrentMode"] = True
         filtered.append(api_item)
     return {
         "items": filtered,

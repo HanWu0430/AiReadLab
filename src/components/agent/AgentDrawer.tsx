@@ -1,6 +1,9 @@
 import {
   AlertTriangle,
-  Cpu,
+  Check,
+  MoreHorizontal,
+  Pencil,
+  Search,
   History,
   Loader2,
   PanelLeftClose,
@@ -30,6 +33,8 @@ import type {
   AgentSkill,
   SelectableModelsCatalog
 } from "../../types";
+import { AgentEmptyState, buildStarterTasks } from "./AgentEmptyState";
+import { AgentModelPicker } from "./AgentComposerControls";
 import { AgentMessageList } from "./AgentMessageList";
 import { SkillManagerDialog } from "./SkillManagerDialog";
 import type {
@@ -44,7 +49,6 @@ type AgentDrawerProps = {
   docked: boolean;
   dockSide?: "left" | "right";
   width: number;
-  knowledgeModeEnabled: boolean;
   activeScope: ActiveWorkspaceScope;
   liveReaderContext: LiveReaderContext | null;
   liveLibraryContext?: LiveLibraryContext | null;
@@ -82,7 +86,6 @@ export function AgentDrawer({
   docked,
   dockSide = "right",
   width,
-  knowledgeModeEnabled,
   activeScope,
   liveReaderContext,
   liveLibraryContext,
@@ -100,6 +103,12 @@ export function AgentDrawer({
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [sessionFilter, setSessionFilter] = useState<"current" | "all">("current");
   const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [sessionQuery, setSessionQuery] = useState("");
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameTitle, setRenameTitle] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [sessionLoading, setSessionLoading] = useState(false);
+  const [excludedFilters, setExcludedFilters] = useState<string[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [skills, setSkills] = useState<AgentSkill[]>([]);
@@ -112,7 +121,7 @@ export function AgentDrawer({
   const [attachedSelection, setAttachedSelection] = useState<string>("");
   const [streaming, setStreaming] = useState(false);
   const [statusText, setStatusText] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [drawerError, setDrawerError] = useState("");
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [skillManagerOpen, setSkillManagerOpen] = useState(false);
@@ -122,6 +131,12 @@ export function AgentDrawer({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const handledAskIdRef = useRef<number | null>(null);
   const draggingRef = useRef(false);
+  const sendLockRef = useRef(false);
+  const sessionRequestRef = useRef(0);
+  const settingsRef = useRef<HTMLDivElement>(null);
+  const settingsButtonRef = useRef<HTMLButtonElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const followBottomRef = useRef(true);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
@@ -147,24 +162,34 @@ export function AgentDrawer({
   }, [activeSession, agentSettings]);
 
   const scopeMismatch = Boolean(
-    activeSession && !matchesScope(activeSession, activeScope) && messages.length > 0
+    activeSession && !matchesScope(activeSession, activeScope)
   );
 
+  const busy = streaming || loading || sessionLoading;
+  const readerContext = activeScope.scopeType === "paper" && liveReaderContext?.paperId === activeScope.scopeId
+    ? liveReaderContext : null;
+  const libraryFilters = activeScope.scopeType === "library" ? [
+    { key: "collectionFilter", label: "集合", value: liveLibraryContext?.collectionFilter?.trim() },
+    { key: "tagFilter", label: "标签", value: liveLibraryContext?.tagFilter?.trim() },
+    { key: "libraryQuery", label: "搜索", value: liveLibraryContext?.query?.trim() }
+  ].filter((item) => item.value) : [];
+  const includedFilters = libraryFilters.filter((item) => !excludedFilters.includes(`${item.key}:${item.value}`));
+
   const visibleSessions = useMemo(() => {
-    if (sessionFilter === "all") {
-      return sessions;
-    }
-    return sessions.filter((s) => matchesScope(s, activeScope));
-  }, [sessions, sessionFilter, activeScope]);
+    const query = sessionQuery.trim().toLocaleLowerCase();
+    return sessions.filter((session) =>
+      (sessionFilter === "all" || matchesScope(session, activeScope)) &&
+      (!query || `${session.title} ${session.scopeLabel}`.toLocaleLowerCase().includes(query))
+    );
+  }, [sessions, sessionFilter, activeScope, sessionQuery]);
 
   const eligibleSkills = useMemo(() => {
     return skills.filter((s) => {
       if (!s.enabled || s.validationErrors.length > 0) return false;
-      if (s.requiresKnowledgeMode && !knowledgeModeEnabled) return false;
       if (s.hasCode && s.trustStatus !== "trusted") return false;
       return s.scopes.includes(effectiveScope.scopeType);
     });
-  }, [skills, knowledgeModeEnabled, effectiveScope.scopeType]);
+  }, [skills, effectiveScope.scopeType]);
 
   const quickSkills = useMemo(
     () => eligibleSkills.filter((s) => s.quickAction).slice(0, 4),
@@ -194,14 +219,38 @@ export function AgentDrawer({
     onPendingActionsChange(count);
   }, [sessions, onPendingActionsChange]);
 
-  // Sync live PDF selection text into attachable pill when reader selection changes
+  // Attach selections only from the paper currently visible in the workspace.
   useEffect(() => {
-    if (liveReaderContext?.selectedText?.trim()) {
-      setAttachedSelection(liveReaderContext.selectedText.trim());
-    }
-  }, [liveReaderContext?.selectedText]);
+    setAttachedSelection(readerContext?.selectedText?.trim() || "");
+    setAttachPage(true);
+  }, [readerContext?.paperId, readerContext?.fileId, readerContext?.selectedText]);
+
+  useEffect(() => {
+    setExcludedFilters([]);
+    setSelectedSkillId(null);
+  }, [activeScope.scopeType, activeScope.scopeId]);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (!settingsRef.current?.contains(event.target as Node)) setSettingsOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setSettingsOpen(false);
+        settingsButtonRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [settingsOpen]);
 
   async function refreshAllData(preferredSessionId?: string | null) {
+    if (sendLockRef.current) return;
     setLoading(true);
     setDrawerError("");
     try {
@@ -248,20 +297,46 @@ export function AgentDrawer({
   }
 
   async function selectSession(sessionId: string) {
-    setActiveSessionId(sessionId);
+    if (sendLockRef.current) return;
+    const requestId = ++sessionRequestRef.current;
+    setSessionLoading(true);
     setDrawerError("");
     try {
       const res = await agentApi.getSessionMessages(sessionId);
+      if (requestId !== sessionRequestRef.current) return;
+      setActiveSessionId(sessionId);
       setMessages(res.messages);
       setModelSelection(res.session.modelOverride || "auto");
+      setSelectedSkillId(null);
+      followBottomRef.current = true;
       setSessions((prev) => prev.map((s) => (s.id === res.session.id ? res.session : s)));
     } catch (error) {
+      if (requestId === sessionRequestRef.current) {
+        setDrawerError(error instanceof Error ? error.message : String(error));
+      }
+    } finally {
+      if (requestId === sessionRequestRef.current) setSessionLoading(false);
+    }
+  }
+
+  async function handleRenameSession(sessionId: string) {
+    if (!renameTitle.trim()) return;
+    setSessionLoading(true);
+    try {
+      const updated = await agentApi.updateSession(sessionId, { title: renameTitle.trim() });
+      setSessions((prev) => prev.map((session) => session.id === updated.id ? updated : session));
+      setRenamingId(null);
+    } catch (error) {
       setDrawerError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSessionLoading(false);
     }
   }
 
   async function createNewSessionForScope(scope: ActiveWorkspaceScope = activeScope): Promise<AgentSession | null> {
     setDrawerError("");
+    setSessionLoading(true);
+    ++sessionRequestRef.current;
     try {
       const created = await agentApi.createSession({
         scopeType: scope.scopeType,
@@ -280,6 +355,8 @@ export function AgentDrawer({
     } catch (error) {
       setDrawerError(error instanceof Error ? error.message : String(error));
       return null;
+    } finally {
+      setSessionLoading(false);
     }
   }
 
@@ -334,11 +411,11 @@ export function AgentDrawer({
     if (open) {
       void refreshAllData();
     }
-  }, [open, knowledgeModeEnabled]);
+  }, [open]);
 
   // If drawer is open with an empty/unset session and user switches workspace scope, follow automatically
   useEffect(() => {
-    if (!open || streaming) return;
+    if (!open || streaming || loading || sessionLoading) return;
     if (!activeSession || messages.length === 0) {
       const matched = sessions.find((s) => matchesScope(s, activeScope));
       if (matched && matched.id !== activeSessionId) {
@@ -352,7 +429,7 @@ export function AgentDrawer({
 
   // Handle "问助手" trigger from PDF selection bar
   useEffect(() => {
-    if (!askRequest || askRequest.id === handledAskIdRef.current) {
+    if (loading || streaming || !askRequest || askRequest.id === handledAskIdRef.current) {
       return;
     }
     handledAskIdRef.current = askRequest.id;
@@ -380,26 +457,32 @@ export function AgentDrawer({
       }
     }
     window.setTimeout(() => inputRef.current?.focus(), 60);
-  }, [askRequest, sessions]);
+  }, [askRequest, sessions, loading, streaming]);
 
-  // Auto scroll to bottom while streaming or when messages update
+  // Preserve the reading position when the user scrolls up during a reply.
   useEffect(() => {
-    if (open) {
-      messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    if (open && followBottomRef.current) {
+      messagesEndRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
     }
-  }, [messages.length, streaming, open]);
+  }, [messages, streaming, open]);
 
   async function handleSend(overrideInput?: string, overrideSkillId?: string | null) {
     const text = (overrideInput ?? input).trim();
-    if (!text || streaming) {
+    if (!text || busy || sendLockRef.current || scopeMismatch) {
       return;
     }
     setDrawerError("");
 
+    sendLockRef.current = true;
+    setStreaming(true);
+    setStatusText("正在连接模型...");
     let sessionId = activeSessionId;
     if (!sessionId) {
       const created = await createNewSessionForScope(activeScope);
       if (!created) {
+        sendLockRef.current = false;
+        setStreaming(false);
+        setStatusText("");
         return;
       }
       sessionId = created.id;
@@ -407,33 +490,28 @@ export function AgentDrawer({
 
     const useSkillId = overrideSkillId !== undefined ? overrideSkillId : selectedSkillId;
     const epCtx: AgentEphemeralContext = {};
-    if (liveReaderContext) {
-      epCtx.paperId = liveReaderContext.paperId;
-      epCtx.fileId = liveReaderContext.fileId ?? undefined;
-      if (attachPage && liveReaderContext.pageNumber) {
-        epCtx.pageNumber = liveReaderContext.pageNumber;
+    if (readerContext) {
+      epCtx.paperId = readerContext.paperId;
+      epCtx.fileId = readerContext.fileId ?? undefined;
+      if (attachPage && readerContext.pageNumber) {
+        epCtx.pageNumber = readerContext.pageNumber;
       }
-      if (liveReaderContext.activeReportKind) {
-        epCtx.activeReportKind = liveReaderContext.activeReportKind;
+      if (readerContext.activeReportKind) {
+        epCtx.activeReportKind = readerContext.activeReportKind;
       }
     }
-    if (attachedSelection.trim()) {
+    if (readerContext && attachedSelection.trim()) {
       epCtx.selectedText = attachedSelection.trim();
     }
     if (activeScope.scopeType === "topic" && activeScope.scopeId) {
       epCtx.topicId = activeScope.scopeId;
     }
-    if (liveLibraryContext) {
-      if (liveLibraryContext.collectionFilter?.trim()) {
-        epCtx.collectionFilter = liveLibraryContext.collectionFilter.trim();
-      }
-      if (liveLibraryContext.tagFilter?.trim()) {
-        epCtx.tagFilter = liveLibraryContext.tagFilter.trim();
-      }
-      if (liveLibraryContext.query?.trim()) {
-        epCtx.libraryQuery = liveLibraryContext.query.trim();
-      }
+    for (const filter of includedFilters) {
+      if (filter.key === "collectionFilter") epCtx.collectionFilter = filter.value;
+      if (filter.key === "tagFilter") epCtx.tagFilter = filter.value;
+      if (filter.key === "libraryQuery") epCtx.libraryQuery = filter.value;
     }
+    followBottomRef.current = true;
 
     const tempTurnId = `local-${Date.now()}`;
     const nowIso = new Date().toISOString();
@@ -626,10 +704,12 @@ export function AgentDrawer({
       setSessions(sessRes.items);
       setMessages(msgRes.messages);
     } catch (error) {
+      const cancelled = controller.signal.aborted;
       const errMsg = error instanceof Error ? error.message : String(error);
-      updateAssistant((m) => ({ ...m, status: "error", error: errMsg }));
+      updateAssistant((m) => ({ ...m, status: cancelled ? "cancelled" : "error", error: cancelled ? null : errMsg }));
     } finally {
       abortRef.current = null;
+      sendLockRef.current = false;
       setStreaming(false);
       setStatusText("");
     }
@@ -724,25 +804,71 @@ export function AgentDrawer({
           className="agent-drawer-resize-handle"
           onMouseDown={startResize}
           title="拖拽调整助手宽度"
+          role="separator"
+          tabIndex={0}
+          aria-label="调整助手宽度"
+          aria-orientation="vertical"
+          aria-valuemin={isLeftDocked ? 300 : 380}
+          aria-valuemax={isLeftDocked ? 540 : 720}
+          aria-valuenow={width}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            event.preventDefault();
+            const delta = (event.key === "ArrowRight" ? 20 : -20) * (isLeftDocked ? 1 : -1);
+            onResizeWidth(Math.max(isLeftDocked ? 300 : 380, Math.min(isLeftDocked ? 540 : 720, width + delta)));
+          }}
         />
 
         <header className="agent-drawer-header">
           <div className="agent-drawer-title-group">
             <Sparkles size={16} />
             <div>
-              <strong>艾瑞德 AI 助手</strong>
+              <strong>AI 研究助手</strong>
               <small title={effectiveScope.scopeLabel}>
-                {SCOPE_LABELS[effectiveScope.scopeType]} · {effectiveScope.scopeLabel}
+                {effectiveScope.scopeType === "paper" || effectiveScope.scopeType === "topic"
+                  ? `${SCOPE_LABELS[effectiveScope.scopeType]} · ${effectiveScope.scopeLabel}`
+                  : effectiveScope.scopeLabel || SCOPE_LABELS[effectiveScope.scopeType]}
               </small>
             </div>
           </div>
 
           <div className="agent-drawer-header-actions">
+            <button
+              type="button"
+              className={`icon-button${sessionsOpen ? " active" : ""}`}
+              onClick={() => setSessionsOpen((v) => !v)}
+              title="切换会话列表"
+              aria-label="会话列表"
+              aria-expanded={sessionsOpen}
+              disabled={busy}
+            >
+              <History size={15} />
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => void createNewSessionForScope(activeScope)}
+              title="在当前作用域新建隔离会话"
+              aria-label="新建会话"
+              disabled={busy}
+            >
+              <Plus size={15} />
+            </button>
+            <div className="agent-settings" ref={settingsRef}>
+              <button type="button" ref={settingsButtonRef} className={`icon-button${settingsOpen ? " active" : ""}`}
+                data-tour-id="agent-settings" aria-label="助手设置" aria-expanded={settingsOpen} aria-controls="agent-settings-panel"
+                onClick={() => setSettingsOpen((value) => !value)} title="助手设置">
+                <MoreHorizontal size={15} />
+              </button>
+              {settingsOpen && (
+                <div className="agent-settings-panel" id="agent-settings-panel" aria-label="助手设置面板">
+                  <strong>助手设置</strong>
             <label className="agent-approval-select" title="选择写操作与自定义脚本的执行审批模式">
               <Shield size={13} />
               <select
                 aria-label="执行审批模式"
                 value={effectiveApprovalMode}
+                disabled={busy}
                 onChange={(e) => void handleApprovalModeChange(e.target.value as AgentApprovalMode)}
               >
                 <option value="confirm">确认执行</option>
@@ -753,29 +879,11 @@ export function AgentDrawer({
             <button
               type="button"
               className="icon-button"
-              onClick={() => setSkillManagerOpen(true)}
+              onClick={() => { setSkillManagerOpen(true); setSettingsOpen(false); }}
               title="管理自定义 Skill 与代码包"
               aria-label="Skill 管理"
             >
-              <SlidersHorizontal size={15} />
-            </button>
-            <button
-              type="button"
-              className={`icon-button${sessionsOpen ? " active" : ""}`}
-              onClick={() => setSessionsOpen((v) => !v)}
-              title="切换会话列表"
-              aria-label="会话列表"
-            >
-              <History size={15} />
-            </button>
-            <button
-              type="button"
-              className="icon-button"
-              onClick={() => void createNewSessionForScope(activeScope)}
-              title="在当前作用域新建隔离会话"
-              aria-label="新建会话"
-            >
-              <Plus size={15} />
+              <SlidersHorizontal size={15} /><span>Skill 管理</span>
             </button>
             <button
               type="button"
@@ -784,8 +892,12 @@ export function AgentDrawer({
               title={docked ? "切换为悬浮覆盖模式" : "贴边停靠（与工作区并排不遮挡）"}
               aria-label={docked ? "悬浮模式" : "停靠模式"}
             >
-              {docked ? <PinOff size={15} /> : <Pin size={15} />}
+              {docked ? <PinOff size={15} /> : <Pin size={15} />}<span>{docked ? "切换为悬浮" : "停靠到工作区"}</span>
             </button>
+                  <p>自动执行模式会直接修改资料。自定义脚本仍需先在 Skill 管理中审核并信任。</p>
+                </div>
+              )}
+            </div>
             <button
               type="button"
               className="icon-button"
@@ -799,13 +911,14 @@ export function AgentDrawer({
         </header>
 
         {scopeMismatch && (
-          <div className="agent-scope-banner" data-testid="agent-scope-banner">
+          <div className="agent-scope-banner" data-testid="agent-scope-banner" role="status">
             <span>
-              当前正在浏览 <strong>{SCOPE_LABELS[activeScope.scopeType]}：{activeScope.scopeLabel.slice(0, 26)}</strong>
+              工作区已切换至 <strong>{activeScope.scopeLabel}</strong>，发送已暂停。
             </span>
             <div className="agent-scope-banner-actions">
               <button
                 type="button"
+                disabled={busy}
                 onClick={() => {
                   const matched = sessions.find((s) => matchesScope(s, activeScope));
                   if (matched) {
@@ -815,9 +928,9 @@ export function AgentDrawer({
                   }
                 }}
               >
-                切换会话
+                切换到当前上下文
               </button>
-              <button type="button" onClick={() => void createNewSessionForScope(activeScope)}>
+              <button type="button" disabled={busy} onClick={() => void createNewSessionForScope(activeScope)}>
                 新建对话
               </button>
             </div>
@@ -826,6 +939,10 @@ export function AgentDrawer({
 
         {sessionsOpen && (
           <div className="agent-sessions-panel" data-testid="agent-sessions-panel">
+            <label className="agent-session-search">
+              <Search size={14} />
+              <input aria-label="搜索会话" placeholder="搜索标题或上下文" value={sessionQuery} onChange={(event) => setSessionQuery(event.target.value)} />
+            </label>
             <div className="agent-sessions-filter">
               <button
                 type="button"
@@ -844,15 +961,24 @@ export function AgentDrawer({
             </div>
             <div className="agent-sessions-list">
               {visibleSessions.length === 0 ? (
-                <p className="agent-sessions-empty">该作用域下暂无历史会话，点击上方 + 或直接提问创建。</p>
+                <p className="agent-sessions-empty">{sessionQuery.trim() ? "没有匹配的会话，试试其他关键词。" : "还没有会话，点击 + 或直接提问开始。"}</p>
               ) : (
                 visibleSessions.map((sess) => (
                   <div
                     key={sess.id}
                     className={`agent-session-row${sess.id === activeSessionId ? " active" : ""}`}
                   >
-                    <button
+                    {renamingId === sess.id ? (
+                      <form className="agent-session-rename" onSubmit={(event) => { event.preventDefault(); void handleRenameSession(sess.id); }}>
+                        <input autoFocus aria-label="会话名称" value={renameTitle} maxLength={120}
+                          onChange={(event) => setRenameTitle(event.target.value)}
+                          onKeyDown={(event) => { if (event.key === "Escape") setRenamingId(null); }} />
+                        <button type="submit" className="icon-button" disabled={busy || !renameTitle.trim()} aria-label="保存会话名称"><Check size={13} /></button>
+                        <button type="button" className="icon-button" onClick={() => setRenamingId(null)} aria-label="取消重命名"><X size={13} /></button>
+                      </form>
+                    ) : <button
                       type="button"
+                      disabled={busy}
                       className="agent-session-select"
                       onClick={() => {
                         void selectSession(sess.id);
@@ -864,9 +990,12 @@ export function AgentDrawer({
                         {SCOPE_LABELS[sess.scopeType]} · {sess.messageCount} 条消息
                         {sess.pendingActionCount > 0 ? ` · ${sess.pendingActionCount} 待确认` : ""}
                       </small>
-                    </button>
+                    </button>}
+                    <button type="button" className="icon-button" disabled={busy} aria-label={`重命名会话 ${sess.title}`}
+                      onClick={() => { setRenamingId(sess.id); setRenameTitle(sess.title); }}><Pencil size={13} /></button>
                     <button
                       type="button"
+                      disabled={busy}
                       className="icon-button danger-icon"
                       title="删除该会话"
                       aria-label={`删除会话 ${sess.title}`}
@@ -882,46 +1011,39 @@ export function AgentDrawer({
         )}
 
         {drawerError && (
-          <div className="agent-error-box agent-drawer-error">
+          <div className="agent-error-box agent-drawer-error" role="alert">
             <AlertTriangle size={14} />
             <span>{drawerError}</span>
           </div>
         )}
 
-        <div className="agent-drawer-body">
-          {loading && messages.length === 0 ? (
+        <div className="agent-drawer-body" ref={bodyRef} aria-busy={loading || sessionLoading}
+          onScroll={() => {
+            const body = bodyRef.current;
+            if (body) followBottomRef.current = body.scrollHeight - body.scrollTop - body.clientHeight < 80;
+          }}>
+          {loading || sessionLoading ? (
             <div className="agent-empty-state">
               <Loader2 size={20} className="spin" />
               <span>正在加载对话会话...</span>
             </div>
           ) : messages.length === 0 ? (
-            <div className="agent-empty-state">
-              <Sparkles size={24} />
-              <h3>围绕「{effectiveScope.scopeLabel}」开始对话</h3>
-              <p>
-                助手会按需调用论文大纲、逐页正文、批注、知识库检索与 Skill 工具作答，所有会话按作用域独立隔离。
-              </p>
-              {quickSkills.length > 0 && (
-                <div className="agent-empty-skills">
-                  {quickSkills.map((skill) => (
-                    <button
-                      key={skill.id}
-                      type="button"
-                      className="agent-quick-skill-card"
-                      onClick={() =>
-                        void handleSend(`请执行「${skill.name}」`, skill.id)
-                      }
-                    >
-                      <strong>
-                        {skill.name}
-                        {skill.slash && <code>{skill.slash}</code>}
-                      </strong>
-                      <span>{skill.description}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+            <AgentEmptyState
+              scopeType={effectiveScope.scopeType}
+              tasks={buildStarterTasks({
+                scopeType: effectiveScope.scopeType,
+                pageNumber: attachPage ? readerContext?.pageNumber : null,
+                hasSelection: Boolean(readerContext && attachedSelection),
+                libraryFocus: includedFilters.find((item) => item.key === "libraryQuery")?.value
+              })}
+              skills={quickSkills}
+              disabled={busy || scopeMismatch}
+              onPickTask={({ prompt }) => {
+                setInput(prompt);
+                inputRef.current?.focus();
+              }}
+              onRunSkill={(skill) => void handleSend(`请执行「${skill.name}」`, skill.id)}
+            />
           ) : (
             <AgentMessageList
               messages={messages}
@@ -931,39 +1053,46 @@ export function AgentDrawer({
               onConfirmAction={(id) => void handleConfirmAction(id)}
               onRejectAction={(id) => void handleRejectAction(id)}
               onOpenPapertable={(pt) => onOpenPapertable?.(pt.sessionId, pt.id)}
-              onSelectSuggestion={(prompt) => void handleSend(prompt)}
+              onSelectSuggestion={busy || scopeMismatch ? undefined : (prompt) => { setInput(prompt); inputRef.current?.focus(); }}
             />
           )}
-          <div ref={messagesEndRef} />
+          {messages.length > 0 && <div ref={messagesEndRef} />}
         </div>
 
         <footer className="agent-composer">
-          {(liveReaderContext || attachedSelection || selectedSkillId) && (
-            <div className="agent-context-chips">
+          {!scopeMismatch && (
+            <div className="agent-context-chips" role="group" aria-label="本轮上下文">
+              {readerContext?.activeReportKind && <span className="agent-chip">{readerContext.activeReportKind === "pre_read" ? "预读报告" : "精读报告"}</span>}
               {selectedSkillId && (
-                <span className="agent-chip skill-chip">
-                  <Sparkles size={11} />
-                  Skill：{skills.find((s) => s.id === selectedSkillId)?.name || selectedSkillId}
-                  <button type="button" onClick={() => setSelectedSkillId(null)} aria-label="取消 Skill">
-                    <X size={11} />
-                  </button>
+                <span className="agent-chip skill-chip"><Sparkles size={11} />
+                  <span>{skills.find((s) => s.id === selectedSkillId)?.name || selectedSkillId}</span>
+                  <button type="button" disabled={busy} onClick={() => setSelectedSkillId(null)} aria-label="取消 Skill"><X size={11} /></button>
                 </span>
               )}
-              {liveReaderContext && attachPage && liveReaderContext.pageNumber && (
-                <span className="agent-chip">
-                  第 {liveReaderContext.pageNumber} 页
-                  <button type="button" onClick={() => setAttachPage(false)} aria-label="取消附加页码">
-                    <X size={11} />
-                  </button>
+              {readerContext && attachPage && Boolean(readerContext.pageNumber) && (
+                <span className="agent-chip">第 {readerContext.pageNumber} 页
+                  <button type="button" disabled={busy} onClick={() => setAttachPage(false)} aria-label="取消附加页码"><X size={11} /></button>
                 </span>
               )}
-              {attachedSelection && (
-                <span className="agent-chip selection-chip" title={attachedSelection}>
-                  已附划词（{attachedSelection.length} 字）
-                  <button type="button" onClick={() => setAttachedSelection("")} aria-label="移除划词上下文">
-                    <X size={11} />
-                  </button>
+              {readerContext && attachedSelection && (
+                <details className="agent-selection-preview">
+                  <summary>已附划词（{attachedSelection.length} 字）</summary>
+                  <blockquote>{attachedSelection}</blockquote>
+                  <button type="button" disabled={busy} onClick={() => setAttachedSelection("")} aria-label="移除划词上下文">移除划词</button>
+                </details>
+              )}
+              {includedFilters.map((filter) => (
+                <span className="agent-chip" key={filter.key} title={`${filter.label} · ${filter.value}`}>
+                  <span>{filter.label} · {filter.value}</span>
+                  <button type="button" disabled={busy} aria-label={`移除${filter.label}上下文`}
+                    onClick={() => setExcludedFilters((prev) => [...prev, `${filter.key}:${filter.value}`])}><X size={11} /></button>
                 </span>
+              ))}
+              {((readerContext && !attachPage) || includedFilters.length < libraryFilters.length) && (
+                <button type="button" className="agent-restore-context" disabled={busy}
+                  onClick={() => { setAttachPage(true); setExcludedFilters([]); }}>
+                  恢复附件
+                </button>
               )}
             </div>
           )}
@@ -1001,6 +1130,7 @@ export function AgentDrawer({
                     setSelectedSkillId((prev) => (prev === skill.id ? null : skill.id))
                   }
                   title={skill.description}
+                  disabled={busy || scopeMismatch}
                 >
                   {skill.slash || skill.name}
                 </button>
@@ -1008,58 +1138,36 @@ export function AgentDrawer({
             </div>
           )}
 
-          <div className="agent-composer-card">
+          <div className="agent-composer-card" data-tour-id="agent-composer">
             <div className="agent-composer-box">
               <textarea
                 ref={inputRef}
                 value={input}
-                onChange={(e) => setInput(e.target.value)}
+                onChange={(e) => {
+                  setInput(e.target.value);
+                  e.target.style.height = "auto";
+                  e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     void handleSend();
                   }
                 }}
-                placeholder="输入问题，或输入 / 选择 Skill（Enter 发送，Shift+Enter 换行）"
+                placeholder={scopeMismatch ? "切换到当前上下文后继续提问" : "输入问题，或输入 / 选择 Skill"}
                 rows={2}
-                disabled={streaming}
+                aria-label="向 AI 助手提问"
+                aria-describedby="agent-composer-hint"
+                disabled={busy}
               />
             </div>
             <div className="agent-composer-bottom">
-              <label className="agent-model-picker" title="按当前问题随时切换模型或档位（Auto 会自动按问题复杂度选模）">
-                <Cpu size={13} />
-                <select
-                  aria-label="选择模型"
-                  value={modelSelection}
-                  onChange={(e) => void handleModelSelectionChange(e.target.value)}
-                  disabled={streaming}
-                >
-                  <optgroup label="智能路由与档位">
-                    <option value="auto">Auto（按问题自动选模）</option>
-                    <option value="tier:fast">
-                      极速档 (fast){modelsCatalog?.routing?.slots?.fast?.model ? ` · ${modelsCatalog.routing.slots.fast.model}` : ""}
-                    </option>
-                    <option value="tier:balanced">
-                      主力档 (balanced){modelsCatalog?.routing?.slots?.balanced?.model ? ` · ${modelsCatalog.routing.slots.balanced.model}` : ""}
-                    </option>
-                    <option value="tier:reasoning">
-                      强推理档 (reasoning){modelsCatalog?.routing?.slots?.reasoning?.model ? ` · ${modelsCatalog.routing.slots.reasoning.model}` : ""}
-                    </option>
-                  </optgroup>
-                  {(modelsCatalog?.providers || []).map((group) => (
-                    <optgroup
-                      key={group.providerId}
-                      label={`${group.providerName}${group.lastLatencyMs ? ` (${group.lastLatencyMs}ms)` : ""}`}
-                    >
-                      {group.models.map((m) => (
-                        <option key={`${group.providerId}:${m.id}`} value={`provider:${group.providerId}:${m.id}`}>
-                          {m.label || m.id}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
-              </label>
+              <AgentModelPicker
+                value={modelSelection}
+                catalog={modelsCatalog}
+                disabled={busy}
+                onChange={(next) => void handleModelSelectionChange(next)}
+              />
               {streaming ? (
                 <button
                   type="button"
@@ -1075,7 +1183,7 @@ export function AgentDrawer({
                   type="button"
                   className="agent-send-btn primary-action"
                   onClick={() => void handleSend()}
-                  disabled={!input.trim()}
+                  disabled={!input.trim() || busy || scopeMismatch}
                   title="发送 (Enter)"
                   aria-label="发送消息"
                 >
@@ -1083,6 +1191,16 @@ export function AgentDrawer({
                 </button>
               )}
             </div>
+          </div>
+          <div className="agent-composer-hint" id="agent-composer-hint">
+            <span className="agent-shortcuts">
+              <span><kbd>Enter</kbd> 发送</span>
+              <span className="agent-newline-hint"><kbd>Shift + Enter</kbd> 换行</span>
+            </span>
+            <span className="agent-approval-status" data-mode={effectiveApprovalMode}>
+              <Shield size={12} aria-hidden="true" />
+              {effectiveApprovalMode === "confirm" ? "写入前确认" : effectiveApprovalMode === "auto_write" ? "自动写入已开启" : "完全自动已开启"}
+            </span>
           </div>
         </footer>
       </aside>

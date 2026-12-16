@@ -53,8 +53,7 @@ import type {
   Settings,
   SyncDiagnostics,
   SyncHistoryItem,
-  SyncResult,
-  WorkspaceMode
+  SyncResult
 } from "./types";
 
 export const API_BASE = import.meta.env.VITE_API_BASE ?? "http://127.0.0.1:8765";
@@ -383,8 +382,6 @@ export const api = {
   restoreReportVersion: (paperId: number, kind: string, versionId: number) =>
     request<Paper>(`/papers/${paperId}/report/${kind}/versions/${versionId}/restore`, { method: "POST" }),
   getSettings: () => request<Settings>("/settings"),
-  saveWorkspaceMode: (workspaceMode: WorkspaceMode) =>
-    request<{ workspaceMode: WorkspaceMode }>("/settings/workspace", { method: "PUT", body: JSON.stringify({ workspaceMode }) }),
   saveSettings: (settings: Settings) => request<Settings>("/settings/llm", { method: "POST", body: JSON.stringify(settings) }),
   testLLMSettings: (settings: Settings) => request<LLMTestResult>("/settings/llm/test", { method: "POST", body: JSON.stringify(settings) }),
   testEmbeddingSettings: (settings: Settings) => request<EmbeddingTestResult>("/settings/embedding/test", { method: "POST", body: JSON.stringify(settings) }),

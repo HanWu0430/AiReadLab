@@ -132,7 +132,6 @@ import {
 
 export function PaperWorkspace({
   paper,
-  knowledgeModeEnabled,
   downloadingFileIds = [],
   navigationRequest,
   onboardingStepId,
@@ -146,7 +145,6 @@ export function PaperWorkspace({
   agentReportSyncEvent
 }: {
   paper: Paper;
-  knowledgeModeEnabled: boolean;
   downloadingFileIds?: number[];
   navigationRequest?: ReaderNavigationRequest | null;
   onboardingStepId?: string | null;
@@ -200,7 +198,7 @@ export function PaperWorkspace({
   const [translation, setTranslation] = useState("");
   const [annotationColor, setAnnotationColor] = useState(ANNOTATION_COLORS[0]);
   const [qaQuestion, setQaQuestion] = useState("");
-  const [qaUseSemanticEvidence, setQaUseSemanticEvidence] = useState(knowledgeModeEnabled);
+  const [qaUseSemanticEvidence, setQaUseSemanticEvidence] = useState(true);
   const [qaAnswer, setQaAnswer] = useState<PaperQuestionAnswer | null>(null);
   const [qaHistory, setQaHistory] = useState<QaHistoryEntry[]>(() => readQaHistory(paper.id));
   const [contextQuery, setContextQuery] = useState("");
@@ -309,14 +307,10 @@ export function PaperWorkspace({
     }
     setReaderFocusMode(false);
     setAssistantCollapsed(false);
-    if (onboardingStepId === "detailed-reader-nav") {
-      setPdfNavigatorMode("pages");
-      setNavMenuOpen(true);
-    } else if (onboardingStepId === "detailed-reader-detail") {
-      setNavMenuOpen(false);
-      setAssistantView("metadata");
-    } else if (onboardingStepId === "detailed-reader-ai" || onboardingStepId === "brief-reader-assistant" || onboardingStepId === "detailed-reader-report") {
-      setNavMenuOpen(false);
+    setNavMenuOpen(onboardingStepId === "reader-nav");
+    if (onboardingStepId === "reader-nav") setPdfNavigatorMode("pages");
+    if (onboardingStepId === "reader-detail") setAssistantView("metadata");
+    if (onboardingStepId === "reader-notes" || onboardingStepId === "reader-selection") {
       setAssistantView("annotations");
     }
   }, [onboardingStepId]);
@@ -419,10 +413,7 @@ export function PaperWorkspace({
 
   useEffect(() => {
     setPaperKnowledgeStatus(null);
-    if (!knowledgeModeEnabled) {
-      setQaUseSemanticEvidence(false);
-    }
-  }, [knowledgeModeEnabled, paper.id]);
+  }, [paper.id]);
 
   useEffect(() => {
     setQaQuestion("");
@@ -1191,7 +1182,7 @@ export function PaperWorkspace({
     }
     setQaWorking(true);
     try {
-      const useSemanticEvidence = knowledgeModeEnabled && qaUseSemanticEvidence;
+      const useSemanticEvidence = qaUseSemanticEvidence;
       const result = await api.askPaper(paper.id, question, useSemanticEvidence);
       setQaAnswer(result);
       const entry: QaHistoryEntry = {
@@ -1299,9 +1290,6 @@ export function PaperWorkspace({
   }
 
   async function refreshPaperKnowledgeStatus(showMessage = true) {
-    if (!knowledgeModeEnabled) {
-      return null;
-    }
     setPaperKnowledgeLoading(true);
     try {
       const status = await api.getPaperKnowledgeStatus(paper.id);
@@ -2071,7 +2059,7 @@ export function PaperWorkspace({
                     <ChevronDown size={12} />
                   </button>
                   {navMenuOpen && (
-                    <div className="lg-nav-popover" role="dialog" aria-label="PDF 导航面板">
+                    <div className="lg-nav-popover" data-tour-id="reader-nav-panel" role="dialog" aria-label="PDF 导航面板">
                       <div className="lg-nav-popover-tabs" role="tablist" aria-label="PDF 阅读导航">
                         <button
                           className={pdfNavigatorMode === "outline" ? "selected" : ""}

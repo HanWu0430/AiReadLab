@@ -349,32 +349,20 @@ export function writeOnboardingReaderPending(pending: OnboardingReaderPending | 
   }
 }
 
-export function onboardingStepsForMode(mode: OnboardingMode, knowledgeModeEnabled = true): OnboardingStep[] {
-  const source = mode === "brief" ? BRIEF_ONBOARDING_STEPS : mode === "detailed" ? DETAILED_ONBOARDING_STEPS : [];
-  if (knowledgeModeEnabled) {
-    return source;
-  }
-  const knowledgeOnlySteps = new Set([
-    "detailed-settings-embedding"
-  ]);
-  const readingCopy: Record<string, Partial<OnboardingStep>> = {
-    "brief-settings": { body: "设置中可以配置工作模式、Zotero/Mendeley 同步、Mendeley OAuth、AI 模型路由和界面偏好；之后也能在这里重新播放新手指引。" },
-    "detailed-agent": { body: "AI 助手支持围绕当前阅读论文、文献库与外部学术检索展开对话、翻译解释、整理批注与生成报告草稿，点击引用可直接跳回对应 PDF 页码。" }
-  };
-  return source
-    .filter((step) => !knowledgeOnlySteps.has(step.id))
-    .map((step) => ({ ...step, ...readingCopy[step.id] }));
+export function onboardingStepsForMode(mode: OnboardingMode): OnboardingStep[] {
+  if (mode === "brief") return BRIEF_ONBOARDING_STEPS;
+  if (mode === "detailed") return DETAILED_ONBOARDING_STEPS;
+  return [];
 }
 
-export function onboardingStepIndexForId(mode: OnboardingRunMode, stepId: string, knowledgeModeEnabled = true) {
-  const steps = onboardingStepsForMode(mode, knowledgeModeEnabled);
+export function onboardingStepIndexForId(mode: OnboardingRunMode, stepId: string) {
+  const steps = onboardingStepsForMode(mode);
   const exact = steps.findIndex((step) => step.id === stepId);
-  if (exact >= 0) {
-    return exact;
-  }
-  const firstReaderStep = steps.findIndex((step) => step.requiresPaper);
-  return firstReaderStep >= 0 ? firstReaderStep : 0;
+  if (exact >= 0) return exact;
+  // Old reader checkpoints used mode-prefixed IDs.
+  return Math.max(0, steps.findIndex((step) => step.requiresTab === "paper"));
 }
+
 
 export function selectionToPosition(selection: Selection, pageElement: HTMLElement, pageNumber: number, rotation = 0): LocalAnnotationPosition | null {
   if (selection.rangeCount === 0) {
@@ -2067,8 +2055,7 @@ export function settingsSnapshot(settings: Settings, zoteroPath: string, mendele
       rerankerApiKey: settings.rerankerApiKey ?? "",
       rerankerModel: settings.rerankerModel ?? "",
       rerankerPath: settings.rerankerPath ?? "/rerank",
-      rerankerTopN: settings.rerankerTopN ?? 8,
-      workspaceMode: settings.workspaceMode ?? "knowledge"
+      rerankerTopN: settings.rerankerTopN ?? 8
     },
     reportTemplates: reportTemplates
       ? {

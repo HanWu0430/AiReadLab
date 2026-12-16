@@ -24,8 +24,8 @@ async def _handle_activate_skill(ctx: ToolContext, args: dict[str, Any]) -> Tool
     if skill.requires_knowledge_mode and not ctx.knowledge_mode_enabled:
         return ToolResult(
             ok=False,
-            summary=f"Skill `{skill.name}` 需要知识库模式",
-            content=f"Skill `{skill.name}` 依赖知识库研究模式，当前处于基础阅读模式无法启用。",
+            summary=f"Skill `{skill.name}` 需要知识库工具",
+            content=f"Skill `{skill.name}` 所需的知识库工具当前不可用。",
         )
     if skill.has_code and skill.trust_status != "trusted":
         return ToolResult(

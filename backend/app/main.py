@@ -90,7 +90,6 @@ from .zotero import import_zotero
 async def _lifespan(_app: FastAPI):
     init_db()
     with connect() as conn:
-        _get_workspace_mode(conn)
         migrate_all_secrets(conn)
     yield
 
@@ -211,7 +210,6 @@ DEFAULT_EMBEDDING_SETTINGS = {
 }
 
 WorkspaceMode = Literal["reading", "knowledge"]
-KNOWLEDGE_MODE_REQUIRED_MESSAGE = "当前处于基础阅读模式，请在设置中切换到“知识库研究”后再使用此功能。"
 
 
 class ZoteroPathPayload(BaseModel):
@@ -701,7 +699,6 @@ def rebuild_library_index() -> dict[str, Any]:
 def get_knowledge_chunks_status() -> dict[str, Any]:
     init_db()
     with connect() as conn:
-        _require_knowledge_mode(conn)
         return _knowledge_chunk_status(conn)
 
 
@@ -709,7 +706,6 @@ def get_knowledge_chunks_status() -> dict[str, Any]:
 def get_knowledge_embeddings_status() -> dict[str, Any]:
     init_db()
     with connect() as conn:
-        _require_knowledge_mode(conn)
         return _knowledge_embedding_status(conn)
 
 
@@ -738,7 +734,6 @@ def clear_knowledge_index() -> dict[str, Any]:
 async def rebuild_knowledge_embeddings(payload: KnowledgeEmbeddingRebuildPayload, request: Request) -> dict[str, Any]:
     init_db()
     with connect() as conn:
-        _require_knowledge_mode(conn)
         _ensure_fresh_knowledge_chunks(conn)
         return await _rebuild_knowledge_embeddings(
             conn,
@@ -756,7 +751,6 @@ async def search_knowledge_embeddings(payload: KnowledgeSemanticSearchPayload) -
         raise HTTPException(status_code=400, detail="Query is required.")
     init_db()
     with connect() as conn:
-        _require_knowledge_mode(conn)
         return await _semantic_search_knowledge_embeddings(
             conn,
             query=query,
@@ -773,7 +767,6 @@ async def hybrid_search_knowledge(payload: KnowledgeHybridSearchPayload) -> dict
         raise HTTPException(status_code=400, detail="Query is required.")
     init_db()
     with connect() as conn:
-        _require_knowledge_mode(conn)
         return await _hybrid_search_knowledge_chunks(
             conn,
             query=query,
@@ -790,7 +783,6 @@ async def ask_knowledge_base(payload: KnowledgeQuestionPayload) -> dict[str, Any
         raise HTTPException(status_code=400, detail="Question is required.")
     init_db()
     with connect() as conn:
-        _require_knowledge_mode(conn)
         settings = load_settings_with_secrets(conn, "llm", DEFAULT_LLM_SETTINGS)
         evidence_result = await _hybrid_search_knowledge_chunks(
             conn,
@@ -859,7 +851,6 @@ def list_knowledge_chunks(
 ) -> dict[str, Any]:
     init_db()
     with connect() as conn:
-        _require_knowledge_mode(conn)
         return _list_knowledge_chunks(conn, paper_id=paperId, source_type=sourceType, query=query, limit=limit)
 
 
@@ -870,7 +861,6 @@ def search_knowledge_chunks(payload: KnowledgeChunkSearchPayload) -> dict[str, A
         raise HTTPException(status_code=400, detail="Query is required.")
     init_db()
     with connect() as conn:
-        _require_knowledge_mode(conn)
         return _search_knowledge_chunks(
             conn,
             query=query,
@@ -884,7 +874,6 @@ def search_knowledge_chunks(payload: KnowledgeChunkSearchPayload) -> dict[str, A
 def rebuild_knowledge_chunks() -> dict[str, Any]:
     init_db()
     with connect() as conn:
-        _require_knowledge_mode(conn)
         chunks = _rebuild_knowledge_chunks(conn)
         signature = _knowledge_source_signature(conn)
         _set_knowledge_chunks_signature(conn, signature)
@@ -897,7 +886,6 @@ def rebuild_knowledge_chunks() -> dict[str, Any]:
 def rebuild_paper_knowledge_chunks(payload: KnowledgePaperRebuildPayload) -> dict[str, Any]:
     init_db()
     with connect() as conn:
-        _require_knowledge_mode(conn)
         row = conn.execute("SELECT id FROM papers WHERE id = ?", (payload.paperId,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Paper not found.")
@@ -1081,7 +1069,6 @@ def search_research_topic_knowledge(topic_id: int, payload: ResearchTopicKnowled
         raise HTTPException(status_code=400, detail="Query is required.")
     init_db()
     with connect() as conn:
-        _require_knowledge_mode(conn)
         paper_ids = _research_topic_paper_ids(conn, topic_id)
         if not paper_ids:
             result = _empty_topic_knowledge_result(conn, topic_id, query, payload.limit)
@@ -1098,7 +1085,6 @@ async def semantic_search_research_topic_knowledge(topic_id: int, payload: Resea
         raise HTTPException(status_code=400, detail="Query is required.")
     init_db()
     with connect() as conn:
-        _require_knowledge_mode(conn)
         paper_ids = _research_topic_paper_ids(conn, topic_id)
         if not paper_ids:
             return _empty_topic_knowledge_result(conn, topic_id, query, payload.limit)
@@ -1114,7 +1100,6 @@ async def hybrid_search_research_topic_knowledge(topic_id: int, payload: Researc
         raise HTTPException(status_code=400, detail="Query is required.")
     init_db()
     with connect() as conn:
-        _require_knowledge_mode(conn)
         paper_ids = _research_topic_paper_ids(conn, topic_id)
         if not paper_ids:
             return _empty_topic_knowledge_result(conn, topic_id, query, payload.limit)
@@ -1130,7 +1115,6 @@ async def ask_research_topic(topic_id: int, payload: ResearchTopicQuestionPayloa
         raise HTTPException(status_code=400, detail="Question is required.")
     init_db()
     with connect() as conn:
-        _require_knowledge_mode(conn)
         topic = conn.execute("SELECT * FROM research_topics WHERE id = ?", (topic_id,)).fetchone()
         if not topic:
             raise HTTPException(status_code=404, detail="Research topic not found.")
@@ -1230,7 +1214,6 @@ def save_research_topic_summary(topic_id: int, payload: ResearchTopicSummaryPayl
 async def generate_research_topic_summary(topic_id: int) -> dict[str, Any]:
     init_db()
     with connect() as conn:
-        _require_knowledge_mode(conn)
         row = conn.execute("SELECT * FROM research_topics WHERE id = ?", (topic_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Research topic not found.")
@@ -1701,7 +1684,6 @@ def import_discovered_paper(payload: DiscoveryImportPayload, background_tasks: B
     external_id = _clean_optional_string(metadata.get("externalId"))
     external_key = f"discovery:{source}:{doi or arxiv_id or external_id or metadata['title']}"
     with connect() as conn:
-        effective_build_knowledge = bool(payload.buildKnowledge and _knowledge_mode_enabled(conn))
         existing = _find_existing_by_identifier(conn, doi, arxiv_id)
         if not existing:
             existing = conn.execute("SELECT * FROM papers WHERE source = 'metadata' AND external_key = ?", (external_key,)).fetchone()
@@ -1711,10 +1693,10 @@ def import_discovered_paper(payload: DiscoveryImportPayload, background_tasks: B
             downloaded_file = _download_discovery_pdf(paper["id"], metadata, parse_immediately=False) if payload.downloadPdf else None
             knowledge_queued = False
             if downloaded_file and downloaded_file.get("status") == "downloaded":
-                background_tasks.add_task(_parse_downloaded_paper_file, int(paper["id"]), int(downloaded_file["id"]), effective_build_knowledge)
-                knowledge_queued = effective_build_knowledge
+                background_tasks.add_task(_parse_downloaded_paper_file, int(paper["id"]), int(downloaded_file["id"]), payload.buildKnowledge)
+                knowledge_queued = payload.buildKnowledge
                 downloaded_file["parseQueued"] = True
-            elif downloaded_file and effective_build_knowledge:
+            elif downloaded_file and payload.buildKnowledge:
                 background_tasks.add_task(_refresh_paper_after_pdf_id, int(paper["id"]))
                 knowledge_queued = True
             if payload.candidateId:
@@ -1757,10 +1739,10 @@ def import_discovered_paper(payload: DiscoveryImportPayload, background_tasks: B
     downloaded_file = _download_discovery_pdf(paper_id, metadata, parse_immediately=False) if payload.downloadPdf else None
     knowledge_queued = False
     if downloaded_file and downloaded_file.get("status") == "downloaded":
-        background_tasks.add_task(_parse_downloaded_paper_file, paper_id, int(downloaded_file["id"]), effective_build_knowledge)
-        knowledge_queued = effective_build_knowledge
+        background_tasks.add_task(_parse_downloaded_paper_file, paper_id, int(downloaded_file["id"]), payload.buildKnowledge)
+        knowledge_queued = payload.buildKnowledge
         downloaded_file["parseQueued"] = True
-    elif downloaded_file and effective_build_knowledge:
+    elif downloaded_file and payload.buildKnowledge:
         background_tasks.add_task(_refresh_paper_after_pdf_id, paper_id)
         knowledge_queued = True
     return {
@@ -2149,7 +2131,6 @@ def delete_paper(paper_id: int) -> dict[str, Any]:
 def get_paper_knowledge_status(paper_id: int) -> dict[str, Any]:
     init_db()
     with connect() as conn:
-        _require_knowledge_mode(conn)
         row = conn.execute("SELECT id FROM papers WHERE id = ?", (paper_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Paper not found")
@@ -2558,9 +2539,7 @@ async def download_mendeley_pdf_for_paper(paper_id: int, file_id: int, backgroun
             }
             parse_file_id = downloaded_file_id
     if parse_file_id:
-        with connect() as conn:
-            build_knowledge = _knowledge_mode_enabled(conn)
-        background_tasks.add_task(_parse_downloaded_paper_file, paper_id, parse_file_id, build_knowledge)
+        background_tasks.add_task(_parse_downloaded_paper_file, paper_id, parse_file_id, True)
     return {"paper": get_paper(paper_id), "downloadedFile": downloaded_file, "knowledge": None}
 
 
@@ -2950,7 +2929,7 @@ async def ask_paper_question(paper_id: int, payload: PaperQuestionPayload) -> di
     semantic_warning: str | None = None
     with connect() as conn:
         settings = load_settings_with_secrets(conn, "llm", DEFAULT_LLM_SETTINGS)
-        if payload.useSemanticEvidence and _knowledge_mode_enabled(conn):
+        if payload.useSemanticEvidence:
             try:
                 semantic_result = await _semantic_search_knowledge_embeddings(conn, query=question, paper_id=paper_id, limit=6)
                 semantic_evidence = semantic_result.get("items", [])[:6]
@@ -3341,8 +3320,7 @@ def get_settings() -> dict[str, Any]:
         integrations = load_settings_with_secrets(conn, "integrations", {})
         ui = _normalize_ui_settings(get_setting(conn, "ui", DEFAULT_UI_SETTINGS))
         embedding = _normalize_embedding_settings(load_settings_with_secrets(conn, "embedding", DEFAULT_EMBEDDING_SETTINGS))
-        workspace_mode = _get_workspace_mode(conn)
-    safe = {**DEFAULT_LLM_SETTINGS, **DEFAULT_UI_SETTINGS, **DEFAULT_EMBEDDING_SETTINGS, **llm, **integrations, **ui, **embedding, "workspaceMode": workspace_mode}
+    safe = {**DEFAULT_LLM_SETTINGS, **DEFAULT_UI_SETTINGS, **DEFAULT_EMBEDDING_SETTINGS, **llm, **integrations, **ui, **embedding, "workspaceMode": "knowledge"}
     safe["secretsBackend"] = secrets_backend_label()
     if safe.get("apiKey"):
         safe["apiKeySet"] = True
@@ -3376,25 +3354,23 @@ EMBEDDING_SETTING_KEYS = {
     "rerankerPath",
     "rerankerTopN",
 }
-WORKSPACE_SETTING_KEYS = {"workspaceMode"}
 
 
-def _split_settings_payload(payload_data: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
+def _split_settings_payload(payload_data: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
     llm_payload = {
         key: value
         for key, value in payload_data.items()
-        if key not in INTEGRATION_SETTING_KEYS and key not in UI_SETTING_KEYS and key not in EMBEDDING_SETTING_KEYS and key not in WORKSPACE_SETTING_KEYS
+        if key not in INTEGRATION_SETTING_KEYS and key not in UI_SETTING_KEYS and key not in EMBEDDING_SETTING_KEYS and key != "workspaceMode"
     }
     integration_payload = {key: value for key, value in payload_data.items() if key in INTEGRATION_SETTING_KEYS}
     ui_payload = {key: value for key, value in payload_data.items() if key in UI_SETTING_KEYS}
     embedding_payload = {key: value for key, value in payload_data.items() if key in EMBEDDING_SETTING_KEYS}
-    workspace_payload = {key: value for key, value in payload_data.items() if key in WORKSPACE_SETTING_KEYS}
-    return llm_payload, integration_payload, ui_payload, embedding_payload, workspace_payload
+    return llm_payload, integration_payload, ui_payload, embedding_payload
 
 
 def _settings_for_llm_test(payload: LLMTestPayload) -> dict[str, Any]:
     payload_data = payload.model_dump(exclude_none=True)
-    llm_payload, _, _, _, _ = _split_settings_payload(payload_data)
+    llm_payload, _, _, _ = _split_settings_payload(payload_data)
     with connect() as conn:
         previous = load_settings_with_secrets(conn, "llm", DEFAULT_LLM_SETTINGS)
     settings = {**DEFAULT_LLM_SETTINGS, **previous, **llm_payload}
@@ -3405,7 +3381,7 @@ def _settings_for_llm_test(payload: LLMTestPayload) -> dict[str, Any]:
 
 def _settings_for_embedding_test(payload: EmbeddingTestPayload) -> dict[str, Any]:
     payload_data = payload.model_dump(exclude_none=True)
-    _, _, _, embedding_payload, _ = _split_settings_payload(payload_data)
+    _, _, _, embedding_payload = _split_settings_payload(payload_data)
     with connect() as conn:
         previous = _normalize_embedding_settings(load_settings_with_secrets(conn, "embedding", DEFAULT_EMBEDDING_SETTINGS))
     settings = _normalize_embedding_settings({**previous, **embedding_payload})
@@ -3434,7 +3410,7 @@ def _settings_for_reranker_test(payload: RerankerTestPayload) -> dict[str, Any]:
 @app.post("/settings/llm")
 def save_llm_settings(payload: LLMSettingsPayload) -> dict[str, Any]:
     payload_data = payload.model_dump(exclude_none=True)
-    llm_payload, integration_payload, ui_payload, embedding_payload, workspace_payload = _split_settings_payload(payload_data)
+    llm_payload, integration_payload, ui_payload, embedding_payload = _split_settings_payload(payload_data)
     with connect() as conn:
         previous = load_settings_with_secrets(conn, "llm", DEFAULT_LLM_SETTINGS)
         settings = {**DEFAULT_LLM_SETTINGS, **previous, **llm_payload}
@@ -3460,17 +3436,13 @@ def save_llm_settings(payload: LLMSettingsPayload) -> dict[str, Any]:
         if not embedding_settings.get("rerankerApiKey") and previous_embedding.get("rerankerApiKey"):
             embedding_settings["rerankerApiKey"] = previous_embedding["rerankerApiKey"]
         persist_secret_fields(conn, "embedding", embedding_settings)
-        if workspace_payload:
-            _set_workspace_mode(conn, workspace_payload["workspaceMode"])
     return get_settings()
 
 
-@app.put("/settings/workspace")
+@app.put("/settings/workspace", deprecated=True)
 def save_workspace_settings(payload: WorkspaceSettingsPayload) -> dict[str, Any]:
-    init_db()
-    with connect() as conn:
-        _set_workspace_mode(conn, payload.workspaceMode)
-    return {"workspaceMode": payload.workspaceMode}
+    # Older clients still submit their selection. The unified workspace always includes library search.
+    return {"workspaceMode": "knowledge"}
 
 
 @app.post("/settings/llm/test")
@@ -3687,40 +3659,6 @@ def _normalize_ui_settings(value: Any) -> dict[str, str]:
         if candidate in allowed:
             normalized[key] = candidate
     return normalized
-
-
-def _get_workspace_mode(conn: Any) -> WorkspaceMode | None:
-    stored = get_setting(conn, "workspace", None)
-    if isinstance(stored, dict) and stored.get("workspaceMode") in {"reading", "knowledge"}:
-        return stored["workspaceMode"]
-    legacy_tables = ("papers", "sync_runs", "reading_reports", "knowledge_chunks")
-    has_legacy_data = any(
-        bool(conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone())
-        for table in legacy_tables
-    )
-    if not has_legacy_data:
-        has_legacy_data = bool(
-            conn.execute(
-                "SELECT 1 FROM settings WHERE key NOT IN ('workspace', 'knowledge_chunks_signature') LIMIT 1"
-            ).fetchone()
-        )
-    if has_legacy_data:
-        _set_workspace_mode(conn, "knowledge")
-        return "knowledge"
-    return None
-
-
-def _set_workspace_mode(conn: Any, mode: WorkspaceMode) -> None:
-    upsert_setting(conn, "workspace", {"workspaceMode": mode})
-
-
-def _knowledge_mode_enabled(conn: Any) -> bool:
-    return _get_workspace_mode(conn) == "knowledge"
-
-
-def _require_knowledge_mode(conn: Any) -> None:
-    if not _knowledge_mode_enabled(conn):
-        raise HTTPException(status_code=409, detail=KNOWLEDGE_MODE_REQUIRED_MESSAGE)
 
 
 def _knowledge_data_summary(conn: Any) -> dict[str, int]:
@@ -7348,8 +7286,6 @@ def _refresh_paper_after_pdf(conn: Any, paper_id: int) -> dict[str, Any]:
 
 
 def _ensure_fresh_knowledge_chunks(conn: Any) -> bool:
-    if not _knowledge_mode_enabled(conn):
-        return False
     source_signature = _knowledge_source_signature(conn)
     indexed_signature = _get_knowledge_chunks_signature(conn)
     if source_signature == indexed_signature:
@@ -7361,8 +7297,6 @@ def _ensure_fresh_knowledge_chunks(conn: Any) -> bool:
 
 def _ensure_knowledge_fresh_lightweight(conn: Any, paper_ids: list[int] | None = None) -> list[int]:
     """O(N_papers) SQL check that rebuilds only papers missing chunks or with newer source timestamps."""
-    if not _knowledge_mode_enabled(conn):
-        return []
     conn.execute("DELETE FROM knowledge_chunks WHERE paper_id NOT IN (SELECT id FROM papers)")
 
     scope_sql = ""
@@ -7406,8 +7340,6 @@ def _ensure_knowledge_fresh_lightweight(conn: Any, paper_ids: list[int] | None =
 
 
 def _should_auto_embed_paper(conn: Any) -> bool:
-    if not _knowledge_mode_enabled(conn):
-        return False
     settings = _normalize_embedding_settings(load_settings_with_secrets(conn, "embedding", DEFAULT_EMBEDDING_SETTINGS))
     if _embedding_configuration_error(settings) is not None:
         return False
@@ -7486,14 +7418,6 @@ def _paper_ids_matching_library_scope(
 
 
 def _refresh_paper_knowledge_chunks_if_enabled(conn: Any, paper_id: int, sections_created: int = 0) -> dict[str, Any]:
-    if not _knowledge_mode_enabled(conn):
-        return {
-            "paperId": paper_id,
-            "enabled": False,
-            "sections": sections_created,
-            "chunks": 0,
-            "status": None,
-        }
     chunks = _rebuild_knowledge_chunks(conn, paper_id=paper_id)
     signature = _knowledge_source_signature(conn)
     _set_knowledge_chunks_signature(conn, signature)

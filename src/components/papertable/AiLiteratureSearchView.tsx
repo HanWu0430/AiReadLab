@@ -771,7 +771,7 @@ export function AiLiteratureSearchView({
             <div ref={messagesEndRef} />
           </div>
 
-          <footer className="pt-chat-composer">
+          <footer className="pt-chat-composer" data-tour-id="discovery-ai">
             <div className="agent-composer-card">
               <div className="agent-composer-box">
                 <textarea

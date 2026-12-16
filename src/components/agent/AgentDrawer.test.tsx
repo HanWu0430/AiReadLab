@@ -236,8 +236,8 @@ describe("AgentDrawer & SkillManagerDialog", () => {
             sessionId: paperSession.id,
             turnId: "t1",
             role: "assistant",
-            content: "第 5 页展示了消融实验结果。",
-            citations: [{ index: 1, paperId: 1, paperTitle: "Attention Paper", sourceType: "text", pageNumber: 5 }],
+            content: "第 5 页展示了消融实验结果 [1]。",
+            citations: [{ index: 1, paperId: 1, paperTitle: "Attention Paper", sourceType: "text", pageNumber: 5, snippet: "Ablation table" }],
             status: "completed",
             toolCalls: [{ callId: "c1", toolName: "read_paper_pages", label: "按页读取正文", arguments: {}, resultSummary: "读取第 5 页", status: "success", durationMs: 12 }],
             actions: [proposal],
@@ -257,7 +257,6 @@ describe("AgentDrawer & SkillManagerDialog", () => {
         open
         docked={false}
         width={460}
-        knowledgeModeEnabled
         activeScope={{ scopeType: "paper", scopeId: 1, scopeLabel: "Attention Paper" }}
         liveReaderContext={{ paperId: 1, paperTitle: "Attention Paper", pageNumber: 5 }}
         askRequest={null}
@@ -276,6 +275,7 @@ describe("AgentDrawer & SkillManagerDialog", () => {
     await waitFor(() => expect(mockAgentApi.listSessions).toHaveBeenCalled());
 
     // Switch approval mode to full_auto
+    await user.click(screen.getByRole("button", { name: "助手设置" }));
     const approvalSelect = screen.getByLabelText("执行审批模式");
     await user.selectOptions(approvalSelect, "full_auto");
     await waitFor(() => expect(mockAgentApi.saveSettings).toHaveBeenCalledWith({ approvalMode: "full_auto" }));
@@ -284,11 +284,16 @@ describe("AgentDrawer & SkillManagerDialog", () => {
     const textarea = screen.getByPlaceholderText(/输入问题/);
     await user.type(textarea, "第 5 页讲了什么？{Enter}");
 
-    expect(await screen.findByText("第 5 页展示了消融实验结果。")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /跳转到引用 \[1\]/ })).toBeInTheDocument();
     expect(screen.getByText(/已执行 1 个工具步骤/)).toBeInTheDocument();
 
-    // Click citation pill
-    await user.click(screen.getByRole("button", { name: /Attention Paper · P5/ }));
+    await user.click(screen.getByRole("button", { name: /跳转到引用 \[1\]/ }));
+    expect(onCitationClick).toHaveBeenCalledWith(expect.objectContaining({ paperId: 1, pageNumber: 5 }));
+
+    // Inspect the evidence excerpt, then jump to its source.
+    await user.click(screen.getByText(/Attention Paper · P5/));
+    expect(screen.getByText("Ablation table")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /跳转到原文/ }));
     expect(onCitationClick).toHaveBeenCalledWith(expect.objectContaining({ paperId: 1, pageNumber: 5 }));
 
     // Confirm pending action card
@@ -304,7 +309,6 @@ describe("AgentDrawer & SkillManagerDialog", () => {
         open
         docked={false}
         width={460}
-        knowledgeModeEnabled
         activeScope={{ scopeType: "paper", scopeId: 1, scopeLabel: "Attention Paper" }}
         liveReaderContext={null}
         askRequest={null}
@@ -322,6 +326,7 @@ describe("AgentDrawer & SkillManagerDialog", () => {
     await waitFor(() => expect(mockAgentApi.listSkills).toHaveBeenCalled());
 
     // Open Skill Manager
+    await user.click(screen.getByRole("button", { name: "助手设置" }));
     await user.click(screen.getByRole("button", { name: "Skill 管理" }));
     await user.click(await screen.findByRole("button", { name: /表格抽取脚本包/ }));
 
@@ -404,7 +409,6 @@ describe("AgentDrawer & SkillManagerDialog", () => {
         open
         docked={false}
         width={460}
-        knowledgeModeEnabled
         activeScope={{ scopeType: "paper", scopeId: 1, scopeLabel: "Attention Paper" }}
         liveReaderContext={{ paperId: 1, paperTitle: "Attention Paper", pageNumber: 3 }}
         askRequest={null}
@@ -421,8 +425,9 @@ describe("AgentDrawer & SkillManagerDialog", () => {
 
     await waitFor(() => expect(mockAgentApi.listSelectableModels).toHaveBeenCalled());
 
-    const modelSelect = await screen.findByLabelText("选择模型");
-    await user.selectOptions(modelSelect, "provider:p-fast:deepseek-reasoner");
+    await user.click(await screen.findByRole("button", { name: "选择模型" }));
+    await user.click(screen.getByRole("button", { name: /指定模型/ }));
+    await user.click(screen.getByRole("menuitemradio", { name: "deepseek-reasoner" }));
     await waitFor(() =>
       expect(mockAgentApi.updateSession).toHaveBeenCalledWith(paperSession.id, {
         modelOverride: "provider:p-fast:deepseek-reasoner"
@@ -442,4 +447,97 @@ describe("AgentDrawer & SkillManagerDialog", () => {
       expect.any(AbortSignal)
     );
   });
+
+  it("pauses sending when the active conversation belongs to a different paper", async () => {
+    const user = userEvent.setup();
+    render(
+      <AgentDrawer
+        open docked={false} width={460}
+        activeScope={{ scopeType: "paper", scopeId: 2, scopeLabel: "Second Paper" }}
+        liveReaderContext={{ paperId: 2, paperTitle: "Second Paper", pageNumber: 9 }} askRequest={null}
+        onClose={vi.fn()} onToggleDocked={vi.fn()} onResizeWidth={vi.fn()}
+        onStreamingChange={vi.fn()} onPendingActionsChange={vi.fn()}
+        onCitationClick={vi.fn()} onActionApplied={vi.fn()} setMessage={vi.fn()}
+      />
+    );
+    await waitFor(() => expect(mockAgentApi.listSessions).toHaveBeenCalled());
+    await user.click(await screen.findByRole("button", { name: "会话列表" }));
+    await user.click(screen.getByRole("button", { name: /全部会话/ }));
+    await user.click(document.querySelector(".agent-session-select") as HTMLElement);
+    expect(await screen.findByTestId("agent-scope-banner")).toHaveTextContent("Second Paper");
+    const textarea = await screen.findByRole("textbox", { name: "向 AI 助手提问" });
+    await user.type(textarea, "问题{Enter}");
+    expect(mockAgentApi.streamTurn).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "发送消息" })).toBeDisabled();
+  });
+
+  it("shows library scope once and lets the user edit a recommended task before sending", async () => {
+    const user = userEvent.setup();
+    mockAgentApi.listSessions.mockResolvedValue({ items: [], total: 0 });
+    render(
+      <AgentDrawer
+        open docked={false} width={420}
+        activeScope={{ scopeType: "library", scopeId: null, scopeLabel: "本地文献库" }}
+        liveReaderContext={null} askRequest={null}
+        onClose={vi.fn()} onToggleDocked={vi.fn()} onResizeWidth={vi.fn()}
+        onStreamingChange={vi.fn()} onPendingActionsChange={vi.fn()}
+        onCitationClick={vi.fn()} onActionApplied={vi.fn()} setMessage={vi.fn()}
+      />
+    );
+    await user.click(await screen.findByRole("button", { name: /跨文献比较/ }));
+    expect(screen.getAllByText(/本地文献库/)).toHaveLength(1);
+    expect(screen.getByRole("group", { name: "本轮上下文" })).toBeEmptyDOMElement();
+    const input = screen.getByRole("textbox", { name: "向 AI 助手提问" });
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue("比较文献库中相关文献的主要方法、数据集和结论，并列出关键差异。");
+    expect(mockAgentApi.streamTurn).not.toHaveBeenCalled();
+  });
+
+  it("shows removable paper context and uses only the matching paper selection", async () => {
+    const user = userEvent.setup();
+    render(
+      <AgentDrawer
+        open docked={false} width={460}
+        activeScope={{ scopeType: "paper", scopeId: 1, scopeLabel: "Attention Paper" }}
+        liveReaderContext={{ paperId: 1, paperTitle: "Attention Paper", pageNumber: 5, selectedText: "Attention maps" }} askRequest={null}
+        onClose={vi.fn()} onToggleDocked={vi.fn()} onResizeWidth={vi.fn()}
+        onStreamingChange={vi.fn()} onPendingActionsChange={vi.fn()}
+        onCitationClick={vi.fn()} onActionApplied={vi.fn()} setMessage={vi.fn()}
+      />
+    );
+    expect(await screen.findByText("第 5 页")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "取消附加页码" }));
+    expect(screen.queryByText("第 5 页")).not.toBeInTheDocument();
+    await user.click(screen.getByText(/已附划词/));
+    expect(screen.getByText("Attention maps")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "移除划词上下文" }));
+    expect(screen.queryByText("Attention maps")).not.toBeInTheDocument();
+  });
+
+  it("searches and renames conversation history", async () => {
+    const user = userEvent.setup();
+    mockAgentApi.updateSession.mockResolvedValue({ ...paperSession, title: "Methods review" });
+    render(
+      <AgentDrawer
+        open docked={false} width={460}
+        activeScope={{ scopeType: "paper", scopeId: 1, scopeLabel: "Attention Paper" }}
+        liveReaderContext={null} askRequest={null}
+        onClose={vi.fn()} onToggleDocked={vi.fn()} onResizeWidth={vi.fn()}
+        onStreamingChange={vi.fn()} onPendingActionsChange={vi.fn()}
+        onCitationClick={vi.fn()} onActionApplied={vi.fn()} setMessage={vi.fn()}
+      />
+    );
+    await user.click(await screen.findByRole("button", { name: "会话列表" }));
+    const search = await screen.findByRole("textbox", { name: "搜索会话" });
+    await user.type(search, "does not exist");
+    expect(screen.getByText(/没有匹配的会话/)).toBeInTheDocument();
+    await user.clear(search);
+    await user.click(screen.getByRole("button", { name: /重命名会话 精读/ }));
+    const title = screen.getByRole("textbox", { name: "会话名称" });
+    await user.clear(title);
+    await user.type(title, "Methods review");
+    await user.click(screen.getByRole("button", { name: "保存会话名称" }));
+    await waitFor(() => expect(mockAgentApi.updateSession).toHaveBeenCalledWith(paperSession.id, { title: "Methods review" }));
+  });
+
 });

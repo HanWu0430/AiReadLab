@@ -3,9 +3,26 @@ import { useMemo } from "react";
 import type React from "react";
 import type { MarkdownBlock } from "../ui-types";
 
-export function MarkdownContent({ content, highlight = "" }: { content: string; highlight?: string }) {
+/**
+ * Renders an inline citation marker such as `[1]`, `[1, 3]`, `[^2]` or `【4】`.
+ * Return `null` to leave the original text untouched (e.g. unknown index).
+ */
+export type CitationRenderer = (indices: number[], key: string) => React.ReactNode | null;
+
+const CITATION_MARKER_RE = /^(?:\[\^?(\d{1,3}(?:\s*[,，、]\s*\d{1,3})*)\](?!\()|【(\d{1,3}(?:\s*[,，、]\s*\d{1,3})*)】)/;
+
+export function MarkdownContent({
+  content,
+  highlight = "",
+  renderCitation
+}: {
+  content: string;
+  highlight?: string;
+  renderCitation?: CitationRenderer;
+}) {
   const blocks = useMemo(() => parseMarkdownBlocks(content), [content]);
   const highlightText = highlight.trim();
+  const renderInline = (text: string) => renderInlineMarkdown(text, highlightText, renderCitation);
   if (blocks.length === 0) {
     return <span>暂无内容。</span>;
   }
@@ -15,13 +32,13 @@ export function MarkdownContent({ content, highlight = "" }: { content: string; 
         switch (block.type) {
           case "heading": {
             const Heading = `h${Math.min(Math.max(block.level, 1), 3)}` as "h1" | "h2" | "h3";
-            return <Heading key={index}>{renderInlineMarkdown(block.text, highlightText)}</Heading>;
+            return <Heading key={index}>{renderInline(block.text)}</Heading>;
           }
           case "list":
             return (
               <ul key={index}>
                 {block.items.map((item, itemIndex) => (
-                  <li key={itemIndex}>{renderInlineMarkdown(item, highlightText)}</li>
+                  <li key={itemIndex}>{renderInline(item)}</li>
                 ))}
               </ul>
             );
@@ -29,7 +46,7 @@ export function MarkdownContent({ content, highlight = "" }: { content: string; 
             return (
               <ol key={index}>
                 {block.items.map((item, itemIndex) => (
-                  <li key={itemIndex}>{renderInlineMarkdown(item, highlightText)}</li>
+                  <li key={itemIndex}>{renderInline(item)}</li>
                 ))}
               </ol>
             );
@@ -37,7 +54,7 @@ export function MarkdownContent({ content, highlight = "" }: { content: string; 
             return (
               <blockquote key={index}>
                 {block.items.map((item, itemIndex) => (
-                  <p key={itemIndex}>{renderInlineMarkdown(item, highlightText)}</p>
+                  <p key={itemIndex}>{renderInline(item)}</p>
                 ))}
               </blockquote>
             );
@@ -50,7 +67,7 @@ export function MarkdownContent({ content, highlight = "" }: { content: string; 
           case "math":
             return renderMathNode(block.text, true, `math-block-${index}`, highlightText);
           case "paragraph":
-            return <p key={index}>{renderInlineMarkdown(block.text, highlightText)}</p>;
+            return <p key={index}>{renderInline(block.text)}</p>;
           default:
             return null;
         }
@@ -303,7 +320,11 @@ function isLikelyInlineMath(expr: string): boolean {
   return true;
 }
 
-export function renderInlineMarkdown(text: string, highlight = ""): React.ReactNode[] {
+export function renderInlineMarkdown(
+  text: string,
+  highlight = "",
+  renderCitation?: CitationRenderer
+): React.ReactNode[] {
   const parts: React.ReactNode[] = [];
   let plainStart = 0;
   let i = 0;
@@ -409,7 +430,7 @@ export function renderInlineMarkdown(text: string, highlight = ""): React.ReactN
       const close = text.indexOf("**", i + 2);
       if (close > i + 2) {
         flushPlain(i);
-        parts.push(<strong key={`${i}-bold`}>{renderInlineMarkdown(text.slice(i + 2, close), highlight)}</strong>);
+        parts.push(<strong key={`${i}-bold`}>{renderInlineMarkdown(text.slice(i + 2, close), highlight, renderCitation)}</strong>);
         i = close + 2;
         plainStart = i;
         continue;
@@ -421,14 +442,33 @@ export function renderInlineMarkdown(text: string, highlight = ""): React.ReactN
       const close = text.indexOf("*", i + 1);
       if (close > i + 1) {
         flushPlain(i);
-        parts.push(<em key={`${i}-em`}>{renderInlineMarkdown(text.slice(i + 1, close), highlight)}</em>);
+        parts.push(<em key={`${i}-em`}>{renderInlineMarkdown(text.slice(i + 1, close), highlight, renderCitation)}</em>);
         i = close + 1;
         plainStart = i;
         continue;
       }
     }
 
-    // 8. Markdown link: [label](url)
+    // 8. Citation markers: [1] / [1, 2] / [^3] / 【4】 (only when a renderer is supplied)
+    if (renderCitation && (text[i] === "[" || text[i] === "【")) {
+      const citeMatch = CITATION_MARKER_RE.exec(text.slice(i));
+      if (citeMatch) {
+        const indices = (citeMatch[1] ?? citeMatch[2] ?? "")
+          .split(/[,，、]/)
+          .map((part) => Number.parseInt(part.trim(), 10))
+          .filter((value) => Number.isFinite(value));
+        const node = indices.length ? renderCitation(indices, `${i}-cite`) : null;
+        if (node) {
+          flushPlain(i);
+          parts.push(node);
+          i += citeMatch[0].length;
+          plainStart = i;
+          continue;
+        }
+      }
+    }
+
+    // 9. Markdown link: [label](url)
     if (text[i] === "[") {
       const linkMatch = /^\[([^\]]+)\]\(([^)]+)\)/.exec(text.slice(i));
       if (linkMatch) {

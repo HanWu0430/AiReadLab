@@ -91,13 +91,6 @@ async def _handle_search_knowledge_base(ctx: ToolContext, args: dict[str, Any]) 
         topic_id = ctx.scope_id
 
     with connect() as conn:
-        if not main_app._knowledge_mode_enabled(conn):
-            return ToolResult(
-                ok=False,
-                summary="当前处于基础阅读模式",
-                content="知识库模式未开启；请改用单篇工具或 `search_library_papers`。",
-            )
-
         paper_ids: list[int] | None = None
         if topic_id is not None:
             paper_ids = main_app._research_topic_paper_ids(conn, int(topic_id), require=False)
@@ -248,8 +241,6 @@ async def _handle_search_knowledge_base(ctx: ToolContext, args: dict[str, Any]) 
 
 
 async def _handle_expand_chunk_context(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
-    from backend.app import main as main_app
-
     raw_chunk_id = args.get("chunk_id") or args.get("chunkId")
     try:
         chunk_id = int(raw_chunk_id)
@@ -262,12 +253,6 @@ async def _handle_expand_chunk_context(ctx: ToolContext, args: dict[str, Any]) -
         window = 1
 
     with connect() as conn:
-        if not main_app._knowledge_mode_enabled(conn):
-            return ToolResult(
-                ok=False,
-                summary="当前处于基础阅读模式",
-                content="知识库模式未开启，请改用 `read_paper_pages` 或 `read_paper_section`。",
-            )
         expanded = expand_chunk_neighbors(conn, chunk_id, window=window)
 
     if not expanded:

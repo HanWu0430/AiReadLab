@@ -78,7 +78,7 @@ def test_agent_runtime_reads_deep_pages_via_tool_calling_and_isolates_sessions(t
     monkeypatch.setattr(runtime_module, "stream_llm_turn", fake_stream_llm_turn)
 
     with TestClient(main_module.app) as client:
-        # Enable reading mode first to verify knowledge tools are pruned
+        # A legacy client's reading preference must not disable knowledge tools.
         assert client.put("/settings/workspace", json={"workspaceMode": "reading"}).status_code == 200
 
         imp = client.post(
@@ -128,8 +128,7 @@ def test_agent_runtime_reads_deep_pages_via_tool_calling_and_isolates_sessions(t
         assert "delta" in event_names
         assert event_names[-1] == "turn_done"
 
-        # Reading mode must NOT expose search_knowledge_base
-        assert "search_knowledge_base" not in captured_calls[0]["toolNames"]
+        assert "search_knowledge_base" in captured_calls[0]["toolNames"]
         assert "read_paper_pages" in captured_calls[0]["toolNames"]
 
         # Verify persisted history in session A vs empty isolated session B
