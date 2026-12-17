@@ -141,15 +141,14 @@ def _extract_arxiv_id(candidate: dict[str, Any]) -> str | None:
         cleaned = _clean_arxiv_id(raw)
         if cleaned and re.match(r"^\d{4}\.\d{4,5}(?:v\d+)?$", cleaned, flags=re.I):
             return cleaned
-    doi = _clean_doi(candidate.get("doi")) or ""
-    doi_match = re.search(r"arxiv\.(\d{4}\.\d{4,5}(?:v\d+)?)", doi, flags=re.I)
-    if doi_match:
-        return doi_match.group(1)
-    url = str(candidate.get("url") or "")
-    url_match = re.search(r"arxiv\.org/(?:abs|pdf)/(\d{4}\.\d{4,5}(?:v\d+)?)", url, flags=re.I)
-    if url_match:
-        return url_match.group(1)
-    return None
+    return discovery_module.extract_arxiv_id(
+        doi=candidate.get("doi"),
+        urls=[
+            candidate.get("url"),
+            candidate.get("pdfUrl"),
+            *(candidate.get("pdfUrls") or []),
+        ],
+    )
 
 
 def _normalize_title_key(title: str) -> str:
@@ -417,7 +416,17 @@ def _merge_candidate_records(primary: dict[str, Any], incoming: dict[str, Any]) 
         merged["year"] = incoming["year"]
     if merged.get("citationCount") is None and incoming.get("citationCount") is not None:
         merged["citationCount"] = incoming["citationCount"]
-    if not merged.get("isOpenAccess") and incoming.get("isOpenAccess"):
+    pdf_urls = discovery_module.collect_pdf_urls(
+        merged.get("pdfUrl"),
+        *(merged.get("pdfUrls") or []),
+        incoming.get("pdfUrl"),
+        *(incoming.get("pdfUrls") or []),
+        arxiv_id=_extract_arxiv_id(merged) or _extract_arxiv_id(incoming),
+    )
+    if pdf_urls:
+        merged["pdfUrl"] = pdf_urls[0]
+        merged["pdfUrls"] = pdf_urls
+    if not merged.get("isOpenAccess") and (incoming.get("isOpenAccess") or pdf_urls):
         merged["isOpenAccess"] = True
     if not merged.get("categories") and incoming.get("categories"):
         merged["categories"] = incoming["categories"]
@@ -789,9 +798,12 @@ def candidate_to_papertable_row(candidate: dict[str, Any]) -> dict[str, Any]:
     url = _compact_text(candidate.get("url")) or (
         f"https://arxiv.org/abs/{arxiv_id}" if arxiv_id else (f"https://doi.org/{doi}" if doi else None)
     )
-    pdf_url = _compact_text(candidate.get("pdfUrl")) or (
-        f"https://arxiv.org/pdf/{arxiv_id}" if (source == "arxiv" and arxiv_id) else None
+    pdf_urls = discovery_module.collect_pdf_urls(
+        candidate.get("pdfUrl"),
+        *(candidate.get("pdfUrls") or []),
+        arxiv_id=arxiv_id,
     )
+    pdf_url = pdf_urls[0] if pdf_urls else None
     authors = [
         {"name": _compact_text(a.get("name")), "role": "author"}
         for a in (candidate.get("authors") or [])
@@ -817,6 +829,7 @@ def candidate_to_papertable_row(candidate: dict[str, Any]) -> dict[str, Any]:
         "arxivId": arxiv_id,
         "url": url,
         "pdfUrl": pdf_url,
+        "pdfUrls": pdf_urls,
         "citationCount": candidate.get("citationCount") if isinstance(candidate.get("citationCount"), int) else None,
         "abstract": _compact_text(candidate.get("abstract")) or None,
         "submittedAt": _compact_text(candidate.get("submittedAt")) or None,
@@ -855,7 +868,21 @@ def refresh_papertable_rows_local_matches(conn: sqlite3.Connection, rows: list[d
         item = dict(row)
         matched: tuple[int, str] | None = None
         doi = _clean_doi(item.get("doi"))
-        arxiv_base = _base_arxiv_id(item.get("arxivId") or item.get("arxiv_id"))
+        arxiv_id = _extract_arxiv_id(item)
+        if arxiv_id and not item.get("arxivId"):
+            item["arxivId"] = arxiv_id
+        pdf_urls = discovery_module.collect_pdf_urls(
+            item.get("pdfUrl"),
+            *(item.get("pdfUrls") or []),
+            arxiv_id=arxiv_id,
+        )
+        if pdf_urls:
+            if not item.get("pdfUrl"):
+                item["pdfUrl"] = pdf_urls[0]
+            item["pdfUrls"] = pdf_urls
+            if not item.get("isOpenAccess"):
+                item["isOpenAccess"] = True
+        arxiv_base = _base_arxiv_id(arxiv_id)
         nt = _normalize_title_key(str(item.get("title") or ""))
         if doi and doi in by_doi:
             matched = by_doi[doi]
@@ -874,21 +901,28 @@ def refresh_papertable_rows_local_matches(conn: sqlite3.Connection, rows: list[d
 
 
 def papertable_row_to_discovery_candidate(row: dict[str, Any]) -> dict[str, Any]:
+    arxiv_id = _extract_arxiv_id(row)
+    pdf_urls = discovery_module.collect_pdf_urls(
+        row.get("pdfUrl"),
+        *(row.get("pdfUrls") or []),
+        arxiv_id=arxiv_id,
+    )
     return {
         "source": row.get("source") or "discovery",
-        "externalId": row.get("arxivId") or row.get("doi") or row.get("rowId"),
+        "externalId": arxiv_id or row.get("doi") or row.get("rowId"),
         "title": row.get("title"),
         "authors": row.get("authors") or [],
         "year": str(row["year"]) if row.get("year") else None,
         "doi": row.get("doi"),
-        "arxiv_id": row.get("arxivId"),
+        "arxiv_id": arxiv_id,
         "venue": row.get("venue"),
         "comment": row.get("comment"),
         "abstract": row.get("abstract"),
         "url": row.get("url"),
-        "pdfUrl": row.get("pdfUrl"),
+        "pdfUrl": pdf_urls[0] if pdf_urls else None,
+        "pdfUrls": pdf_urls,
         "citationCount": row.get("citationCount"),
-        "isOpenAccess": bool(row.get("isOpenAccess")),
+        "isOpenAccess": bool(row.get("isOpenAccess") or pdf_urls),
         "submittedAt": row.get("submittedAt"),
         "categories": row.get("categories") or [],
     }

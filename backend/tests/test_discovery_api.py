@@ -1227,3 +1227,287 @@ def test_discovery_batch_import_marks_candidates_imported(tmp_path, monkeypatch)
     assert response.json()["created"] == 2
     assert len(updated) == 2
     assert all(item["paperId"] for item in updated)
+
+
+def test_openalex_candidate_extracts_pdf_from_locations_oa_url_and_ids_arxiv():
+    from backend.app.discovery import _openalex_work_to_candidate
+
+    # Case 1: primary_location and best_oa_location have pdf_url=None, but locations has arXiv PDF & oa_url is PMLR PDF
+    align_like = _openalex_work_to_candidate(
+        {
+            "id": "https://openalex.org/W3126337491",
+            "display_name": "Scaling Up Visual and Vision-Language Representation Learning With Noisy Text Supervision",
+            "publication_year": 2021,
+            "doi": "https://doi.org/10.48550/arxiv.2102.05918",
+            "ids": {
+                "openalex": "https://openalex.org/W3126337491",
+                "doi": "https://doi.org/10.48550/arxiv.2102.05918",
+                "arxiv": "https://arxiv.org/abs/2102.05918",
+            },
+            "primary_location": {
+                "pdf_url": None,
+                "landing_page_url": "http://proceedings.mlr.press/v139/jia21b/jia21b.pdf",
+                "source": {"display_name": "International Conference on Machine Learning"},
+            },
+            "best_oa_location": {
+                "pdf_url": None,
+                "landing_page_url": "http://proceedings.mlr.press/v139/jia21b/jia21b.pdf",
+            },
+            "open_access": {
+                "is_oa": True,
+                "oa_url": "http://proceedings.mlr.press/v139/jia21b/jia21b.pdf",
+            },
+            "locations": [
+                {
+                    "pdf_url": None,
+                    "landing_page_url": "http://proceedings.mlr.press/v139/jia21b/jia21b.pdf",
+                    "is_oa": True,
+                },
+                {
+                    "pdf_url": "https://arxiv.org/pdf/2102.05918",
+                    "landing_page_url": "http://arxiv.org/abs/2102.05918",
+                    "is_oa": True,
+                },
+            ],
+        }
+    )
+    assert align_like["arxiv_id"] == "2102.05918"
+    assert align_like["pdfUrl"] == "https://arxiv.org/pdf/2102.05918"
+    assert align_like["pdfUrls"] == [
+        "https://arxiv.org/pdf/2102.05918",
+        "http://proceedings.mlr.press/v139/jia21b/jia21b.pdf",
+    ]
+    assert align_like["isOpenAccess"] is True
+
+    # Case 2: Publisher DOI with ids.arxiv and arXiv PDF only in locations[1]
+    acm_like = _openalex_work_to_candidate(
+        {
+            "id": "https://openalex.org/W4408120198",
+            "display_name": "Optimizing and Evaluating Enterprise RAG",
+            "publication_year": 2025,
+            "doi": "https://doi.org/10.1145/3704137.3704181",
+            "ids": {
+                "doi": "https://doi.org/10.1145/3704137.3704181",
+                "arxiv": "https://arxiv.org/abs/2410.12812",
+            },
+            "primary_location": {"pdf_url": None, "landing_page_url": "https://doi.org/10.1145/3704137.3704181"},
+            "best_oa_location": {"pdf_url": None, "landing_page_url": "https://doi.org/10.1145/3704137.3704181"},
+            "open_access": {"is_oa": True, "oa_url": "https://doi.org/10.1145/3704137.3704181"},
+            "locations": [
+                {"pdf_url": None, "landing_page_url": "https://doi.org/10.1145/3704137.3704181", "is_oa": True},
+                {"pdf_url": "https://arxiv.org/pdf/2410.12812", "landing_page_url": "http://arxiv.org/abs/2410.12812", "is_oa": True},
+            ],
+        }
+    )
+    assert acm_like["arxiv_id"] == "2410.12812"
+    assert acm_like["pdfUrl"] == "https://arxiv.org/pdf/2410.12812"
+    assert acm_like["pdfUrls"] == ["https://arxiv.org/pdf/2410.12812"]
+
+    # Case 3: Non-arXiv paper with PDF only in open_access.oa_url
+    pmlr_only = _openalex_work_to_candidate(
+        {
+            "id": "https://openalex.org/W123",
+            "display_name": "PMLR Only Paper",
+            "publication_year": 2023,
+            "primary_location": {"pdf_url": None, "landing_page_url": "https://proceedings.mlr.press/v202/demo.html"},
+            "best_oa_location": {"pdf_url": None, "landing_page_url": "https://proceedings.mlr.press/v202/demo.html"},
+            "open_access": {"is_oa": True, "oa_url": "https://proceedings.mlr.press/v202/demo/demo.pdf"},
+        }
+    )
+    assert pmlr_only["pdfUrl"] == "https://proceedings.mlr.press/v202/demo/demo.pdf"
+
+    # Case 4: Non-PDF landing page only should NOT fabricate pdfUrl
+    closed_like = _openalex_work_to_candidate(
+        {
+            "id": "https://openalex.org/W456",
+            "display_name": "Landing Page Only Paper",
+            "publication_year": 2024,
+            "doi": "https://doi.org/10.1145/12345.67890",
+            "primary_location": {"pdf_url": None, "landing_page_url": "https://doi.org/10.1145/12345.67890"},
+            "open_access": {"is_oa": False, "oa_url": "https://doi.org/10.1145/12345.67890"},
+        }
+    )
+    assert closed_like["pdfUrl"] is None
+    assert closed_like["pdfUrls"] == []
+
+
+def test_crossref_semantic_scholar_and_dedupe_merge_pdf_urls():
+    from backend.app.discovery import (
+        _crossref_item_to_candidate,
+        _dedupe_candidates,
+        _semantic_paper_to_candidate,
+    )
+
+    crossref = _crossref_item_to_candidate(
+        {
+            "DOI": "10.48550/arXiv.2102.05918",
+            "title": ["ALIGN Paper"],
+            "author": [],
+            "issued": {"date-parts": [[2021]]},
+        }
+    )
+    assert crossref["arxiv_id"] == "2102.05918"
+    assert crossref["pdfUrl"] == "https://arxiv.org/pdf/2102.05918"
+
+    s2 = _semantic_paper_to_candidate(
+        {
+            "paperId": "s2-1",
+            "title": "Semantic Scholar ArXiv Paper",
+            "authors": [],
+            "year": 2024,
+            "externalIds": {"ArXiv": "2401.00001"},
+            "isOpenAccess": False,
+        }
+    )
+    assert s2["arxiv_id"] == "2401.00001"
+    assert s2["pdfUrl"] == "https://arxiv.org/pdf/2401.00001"
+    assert s2["isOpenAccess"] is True
+
+    merged = _dedupe_candidates(
+        [
+            {
+                "source": "openalex",
+                "title": "Shared Paper",
+                "doi": "10.1000/shared",
+                "pdfUrl": None,
+                "pdfUrls": [],
+                "isOpenAccess": True,
+            },
+            {
+                "source": "arxiv",
+                "title": "Shared Paper",
+                "doi": "10.1000/shared",
+                "arxiv_id": "2501.12345",
+                "pdfUrl": "https://arxiv.org/pdf/2501.12345",
+                "pdfUrls": ["https://arxiv.org/pdf/2501.12345"],
+                "isOpenAccess": True,
+            },
+        ]
+    )
+    assert len(merged) == 1
+    assert merged[0]["arxiv_id"] == "2501.12345"
+    assert merged[0]["pdfUrl"] == "https://arxiv.org/pdf/2501.12345"
+
+
+def test_discovery_import_falls_back_to_secondary_and_arxiv_pdf_urls(tmp_path, monkeypatch):
+    monkeypatch.setenv("PAPER_AGENT_DATA_DIR", str(tmp_path / "app"))
+
+    from backend.app import main
+    from backend.app.main import app
+
+    requested_urls: list[str] = []
+
+    class FakeResponse:
+        def __init__(self, status_code: int, content_type: str, content: bytes):
+            self.status_code = status_code
+            self.headers = {"content-type": content_type}
+            self.content = content
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def get(self, url):
+            requested_urls.append(url)
+            if "paywall.example" in url:
+                return FakeResponse(200, "text/html", b"<html><body>Sign in</body></html>")
+            return FakeResponse(200, "application/pdf", b"%PDF-1.4\nvalid-pdf-bytes")
+
+    monkeypatch.setattr(main.httpx, "Client", FakeClient)
+    monkeypatch.setattr(main, "inspect_pdf", lambda path: (4, "Abstract\nFallback succeeded."))
+    monkeypatch.setattr(main, "file_hash", lambda path: "fallback-hash-1")
+
+    # 1. OpenAlex candidate with pdfUrl=None but arxiv_id present -> falls back to arXiv PDF
+    candidate_no_pdf_url = {
+        "source": "openalex",
+        "externalId": "https://openalex.org/W3126337491",
+        "title": "OpenAlex Missing pdfUrl With ArXiv Fallback",
+        "authors": [{"name": "Chao Jia", "role": "author"}],
+        "year": "2021",
+        "doi": "10.48550/arxiv.2102.05918",
+        "arxiv_id": "2102.05918",
+        "pdfUrl": None,
+        "isOpenAccess": True,
+    }
+
+    # 2. Candidate whose primary pdfUrl serves HTML paywall -> falls back to arXiv PDF
+    candidate_html_primary = {
+        "source": "openalex",
+        "externalId": "https://openalex.org/W999999",
+        "title": "Paywall Primary With ArXiv Fallback",
+        "authors": [],
+        "year": "2025",
+        "doi": "10.1145/999999",
+        "arxiv_id": "2501.55555",
+        "pdfUrl": "https://paywall.example/paper.pdf",
+        "pdfUrls": ["https://paywall.example/paper.pdf", "https://arxiv.org/pdf/2501.55555"],
+        "isOpenAccess": True,
+    }
+
+    with TestClient(app) as client:
+        res1 = client.post("/discovery/import", json={"candidate": candidate_no_pdf_url, "downloadPdf": True})
+        res2 = client.post("/discovery/import", json={"candidate": candidate_html_primary, "downloadPdf": True})
+
+    assert res1.status_code == 200
+    assert res1.json()["downloadedFile"]["status"] == "downloaded"
+    assert res1.json()["downloadedFile"]["sourceUrl"] == "https://arxiv.org/pdf/2102.05918"
+
+    assert res2.status_code == 200
+    assert res2.json()["downloadedFile"]["status"] == "downloaded"
+    assert res2.json()["downloadedFile"]["sourceUrl"] == "https://arxiv.org/pdf/2501.55555"
+    assert requested_urls == [
+        "https://arxiv.org/pdf/2102.05918",
+        "https://paywall.example/paper.pdf",
+        "https://arxiv.org/pdf/2501.55555",
+    ]
+
+
+def test_discovery_import_rolls_back_new_paper_when_pdf_download_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("PAPER_AGENT_DATA_DIR", str(tmp_path / "app"))
+
+    from backend.app import main
+    from backend.app.main import app
+
+    class FakeResponse:
+        status_code = 403
+        headers = {"content-type": "text/html"}
+        content = b"Forbidden"
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def get(self, url):
+            return FakeResponse()
+
+    monkeypatch.setattr(main.httpx, "Client", FakeClient)
+
+    candidate = {
+        "source": "openalex",
+        "externalId": "https://openalex.org/W403",
+        "title": "Blocked PDF Paper",
+        "authors": [],
+        "year": "2025",
+        "doi": "10.1000/blocked-403",
+        "pdfUrl": "https://blocked.example/paper.pdf",
+        "isOpenAccess": True,
+    }
+
+    with TestClient(app) as client:
+        res = client.post("/discovery/import", json={"candidate": candidate, "downloadPdf": True})
+        papers = client.get("/papers", params={"query": "Blocked PDF Paper", "hasFile": "all"}).json()
+
+    assert res.status_code == 502
+    assert papers == []

@@ -160,7 +160,7 @@ export function PapertableCanvas({
   const selectedWithPdfCount = useMemo(() => {
     if (!activeTable) return 0;
     const set = new Set(selectedRowIds);
-    return activeTable.rows.filter((r) => set.has(r.rowId) && Boolean(r.pdfUrl)).length;
+    return activeTable.rows.filter((r) => set.has(r.rowId) && Boolean(r.pdfUrl || r.arxivId)).length;
   }, [activeTable, selectedRowIds]);
 
   return (
@@ -554,7 +554,9 @@ export function PapertableCanvas({
                                     title={
                                       row.localPaperId
                                         ? "已在本地库中（点击打开精读）"
-                                        : "保存到本地文献库"
+                                        : row.pdfUrl || row.arxivId
+                                          ? "保存到本地文献库并下载 PDF"
+                                          : "保存到本地文献库"
                                     }
                                     aria-label={
                                       row.localPaperId
@@ -568,7 +570,7 @@ export function PapertableCanvas({
                                           row.localPaperTitle || row.title
                                         );
                                       } else {
-                                        void onImportRow(activeTable.id, row, false);
+                                        void onImportRow(activeTable.id, row, Boolean(row.pdfUrl || row.arxivId));
                                       }
                                     }}
                                   >

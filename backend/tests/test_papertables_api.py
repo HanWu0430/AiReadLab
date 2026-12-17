@@ -518,3 +518,51 @@ def test_papertable_add_columns_streaming_and_conversational_filter(tmp_path, mo
         assert del_col.status_code == 200
         assert all(c["key"] != "datasets" for c in del_col.json()["columns"])
         assert "datasets" not in del_col.json()["rows"][0]["customCells"]
+
+
+def test_papertable_hydrates_arxiv_pdf_url_for_openalex_rows(tmp_path, monkeypatch):
+    monkeypatch.setenv("PAPER_AGENT_DATA_DIR", str(tmp_path / "app"))
+
+    from backend.app.agent import papertables as pt_module
+    from backend.app.database import connect, init_db
+    from backend.app import main as main_module
+
+    row = pt_module.candidate_to_papertable_row(
+        {
+            "source": "openalex",
+            "externalId": "https://openalex.org/W3126337491",
+            "title": "Scaling Up Visual and Vision-Language Representation Learning With Noisy Text Supervision",
+            "authors": [{"name": "Chao Jia", "role": "author"}],
+            "year": "2021",
+            "doi": "10.48550/arxiv.2102.05918",
+            "arxiv_id": "2102.05918",
+            "pdfUrl": None,
+            "isOpenAccess": True,
+        }
+    )
+    assert row["arxivId"] == "2102.05918"
+    assert row["pdfUrl"] == "https://arxiv.org/pdf/2102.05918"
+    assert row["pdfUrls"] == ["https://arxiv.org/pdf/2102.05918"]
+
+    # Also verify historical saved rows with pdfUrl=None are hydrated on read
+    init_db()
+    with TestClient(main_module.app) as client:
+        sess = client.post("/agent/sessions", json={"title": "Legacy OpenAlex Row"}).json()
+    legacy_row = {**row, "pdfUrl": None, "pdfUrls": []}
+    with connect() as conn:
+        saved = pt_module.create_papertable(
+            conn,
+            session_id=sess["id"],
+            message_id=None,
+            turn_id=None,
+            name="legacy_openalex",
+            title="Legacy OpenAlex",
+            rows=[legacy_row],
+            query_meta={},
+            suggestions=[],
+        )
+        loaded = pt_module.get_papertable(conn, saved["id"])
+
+    assert loaded["rows"][0]["pdfUrl"] == "https://arxiv.org/pdf/2102.05918"
+    candidate = pt_module.papertable_row_to_discovery_candidate(legacy_row)
+    assert candidate["pdfUrl"] == "https://arxiv.org/pdf/2102.05918"

@@ -166,7 +166,7 @@ export function PaperDetailSlideOver({
                   <Bookmark size={14} />
                   <span>Save to Library</span>
                 </button>
-                {row.pdfUrl && (
+                {(row.pdfUrl || row.arxivId) && (
                   <button
                     type="button"
                     className="pt-cta-btn"
@@ -180,8 +180,13 @@ export function PaperDetailSlideOver({
               </>
             )}
 
-            {row.pdfUrl && (
-              <a className="pt-outline-btn" href={row.pdfUrl} target="_blank" rel="noreferrer">
+            {(row.pdfUrl || row.arxivId) && (
+              <a
+                className="pt-outline-btn"
+                href={row.pdfUrl || `https://arxiv.org/pdf/${row.arxivId}`}
+                target="_blank"
+                rel="noreferrer"
+              >
                 <FileText size={14} />
                 <span>PDF</span>
               </a>

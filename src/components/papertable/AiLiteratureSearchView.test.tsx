@@ -7,7 +7,7 @@ import {
   papertableToCsv,
   papertableToMarkdown
 } from "../../lib/papertable-citations";
-import type { AgentSession, AgentSseEvent, PaperTable } from "../../types";
+import type { AgentSession, AgentSseEvent, PaperTable, PaperTableRow } from "../../types";
 
 const mockAgentApi = vi.hoisted(() => ({
   listSessions: vi.fn(),
@@ -414,5 +414,68 @@ describe("AiLiteratureSearchView", () => {
     // Delete custom column
     await user.click(screen.getByRole("button", { name: /移除列 使用数据集/ }));
     await waitFor(() => expect(mockAgentApi.deletePapertableColumn).toHaveBeenCalledWith("pt_abc123", "datasets"));
+  });
+
+  it("downloads PDF when clicking inline bookmark icon on a row with pdfUrl or arxivId", async () => {
+    const user = userEvent.setup();
+    const openAlexRowWithArxiv: PaperTableRow = {
+      rowId: "row_align",
+      title: "Scaling Up Visual and Vision-Language Representation Learning With Noisy Text Supervision",
+      authors: [{ name: "Chao Jia", role: "author" }],
+      year: 2021,
+      source: "openalex",
+      docType: "Conference",
+      isOpenAccess: true,
+      venue: "ICML",
+      doi: "10.48550/arxiv.2102.05918",
+      arxivId: "2102.05918",
+      pdfUrl: null,
+      citationCount: 7307,
+      abstract: "ALIGN dual encoder.",
+      relevance: { score: 95, tag: "Highly Relevant", reasoning: "Core vision-language baseline." },
+      customCells: {}
+    };
+    const tableWithOpenAlex: PaperTable = {
+      ...sampleTable,
+      rowCount: 1,
+      rows: [openAlexRowWithArxiv]
+    };
+
+    mockAgentApi.listSessionPapertables.mockResolvedValue({ items: [tableWithOpenAlex], total: 1 });
+    mockAgentApi.importPapertableRow.mockResolvedValue({
+      importResult: {
+        paper: { id: 99, title: openAlexRowWithArxiv.title },
+        created: true,
+        appliedFields: ["title"],
+        downloadedFile: { id: 7, originalName: "2102.05918.pdf", status: "downloaded" }
+      },
+      papertable: {
+        ...tableWithOpenAlex,
+        rows: [{ ...openAlexRowWithArxiv, localPaperId: 99, localPaperTitle: openAlexRowWithArxiv.title }]
+      }
+    });
+
+    const onLibraryChanged = vi.fn().mockResolvedValue(undefined);
+    const onOpenPaper = vi.fn().mockResolvedValue(undefined);
+    const setMessage = vi.fn();
+
+    render(
+      <AiLiteratureSearchView
+        onLibraryChanged={onLibraryChanged}
+        onOpenPaper={onOpenPaper}
+        setMessage={setMessage}
+      />
+    );
+
+    const saveBtn = await screen.findByRole("button", { name: /保存 Scaling Up Visual/ });
+    await user.click(saveBtn);
+
+    await waitFor(() =>
+      expect(mockAgentApi.importPapertableRow).toHaveBeenCalledWith("pt_abc123", "row_align", {
+        downloadPdf: true,
+        buildKnowledge: true
+      })
+    );
+    expect(setMessage).toHaveBeenCalledWith(expect.stringContaining("并下载 PDF"));
   });
 });

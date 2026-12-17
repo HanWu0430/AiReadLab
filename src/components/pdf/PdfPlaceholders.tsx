@@ -14,7 +14,9 @@ export function PdfStatusPlaceholder({
   onAttachPdf,
   attachDisabled,
   onDownloadRemote,
-  downloadDisabled
+  downloadDisabled,
+  onDownloadArxivPdf,
+  arxivDownloadDisabled
 }: {
   status: "loading" | "slow" | "error" | "empty" | "remote";
   fileName?: string;
@@ -26,6 +28,8 @@ export function PdfStatusPlaceholder({
   attachDisabled?: boolean;
   onDownloadRemote?: () => void;
   downloadDisabled?: boolean;
+  onDownloadArxivPdf?: () => void;
+  arxivDownloadDisabled?: boolean;
 }) {
   const copy = {
     loading: {
@@ -78,8 +82,14 @@ export function PdfStatusPlaceholder({
             {downloadDisabled ? "下载中" : "下载到本地"}
           </button>
         )}
+        {onDownloadArxivPdf && (
+          <button className="primary-action" onClick={onDownloadArxivPdf} disabled={arxivDownloadDisabled}>
+            {arxivDownloadDisabled ? <Loader2 className="spin" size={15} /> : <CloudDownload size={15} />}
+            {arxivDownloadDisabled ? "下载中" : "下载 arXiv PDF"}
+          </button>
+        )}
         {onAttachPdf && (
-          <button className={status === "remote" ? undefined : "primary-action"} onClick={onAttachPdf} disabled={attachDisabled}>
+          <button className={status === "remote" || onDownloadArxivPdf ? undefined : "primary-action"} onClick={onAttachPdf} disabled={attachDisabled}>
             <FilePlus2 size={15} />
             关联 PDF
           </button>

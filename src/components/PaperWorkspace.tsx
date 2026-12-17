@@ -2651,6 +2651,13 @@ export function PaperWorkspace({
               onDownloadRemote={() => {
                 downloadMendeleyFileForCurrentPaper().catch((err) => setMessage(err instanceof Error ? err.message : String(err)));
               }}
+              onDownloadArxivPdf={
+                paper.arxiv_id && files.length === 0
+                  ? () => {
+                      downloadArxivPdfForCurrentPaper().catch((err) => setMessage(err instanceof Error ? err.message : String(err)));
+                    }
+                  : undefined
+              }
               onTranslateSelection={(text) => void doTranslateSelection(text)}
               onSaveSelectionAnnotation={saveSelectionAnnotation}
               onTranslateAndSave={doTranslateAndSave}

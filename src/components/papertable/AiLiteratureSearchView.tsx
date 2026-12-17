@@ -576,8 +576,14 @@ export function AiLiteratureSearchView({
         setDetailRow(refreshedRow);
       }
       await onLibraryChanged(res.importResult.paper.id);
+      const pdfSuffix =
+        res.importResult.downloadedFile?.status === "downloaded"
+          ? "并下载 PDF"
+          : res.importResult.downloadedFile?.status === "existing"
+            ? "（PDF 已存在）"
+            : "";
       setMessage(
-        `${res.importResult.created ? "已保存到本地文献库" : "本地库已有该文献"}：${res.importResult.paper.title}`
+        `${res.importResult.created ? `已保存到本地文献库${pdfSuffix}` : `本地库已有该文献${pdfSuffix}`}：${res.importResult.paper.title}`
       );
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error));

@@ -973,6 +973,7 @@ export type EmbedPdfStageProps = {
   onParse: () => void;
   onAttachPdf: () => void;
   onDownloadRemote: () => void;
+  onDownloadArxivPdf?: () => void;
   onTranslateSelection: (text: string) => void;
   onSaveSelectionAnnotation: (payload: {
     text: string;
@@ -1003,7 +1004,8 @@ export function EmbedPdfStage(props: EmbedPdfStageProps) {
     onRetry,
     onParse,
     onAttachPdf,
-    onDownloadRemote
+    onDownloadRemote,
+    onDownloadArxivPdf
   } = props;
 
   if (isRemote) {
@@ -1030,6 +1032,8 @@ export function EmbedPdfStage(props: EmbedPdfStageProps) {
           parseDisabled={working}
           onAttachPdf={onAttachPdf}
           attachDisabled={working}
+          onDownloadArxivPdf={onDownloadArxivPdf}
+          arxivDownloadDisabled={working}
         />
       </div>
     );

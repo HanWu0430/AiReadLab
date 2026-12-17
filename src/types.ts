@@ -406,6 +406,7 @@ export type DiscoveryCandidate = {
   abstract?: string;
   url?: string;
   pdfUrl?: string;
+  pdfUrls?: string[];
   pdfCheck?: DiscoveryPdfCheckResult | null;
   citationCount?: number;
   isOpenAccess?: boolean;
@@ -1051,6 +1052,7 @@ export type PaperTableRow = {
   arxivId?: string | null;
   url?: string | null;
   pdfUrl?: string | null;
+  pdfUrls?: string[];
   citationCount?: number | null;
   abstract?: string | null;
   submittedAt?: string | null;

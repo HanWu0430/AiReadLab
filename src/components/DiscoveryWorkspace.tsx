@@ -275,7 +275,7 @@ export function DiscoveryWorkspace({
     () => visiblePoolItems.filter((item) => selectedPoolIds.includes(item.id)),
     [visiblePoolItems, selectedPoolIds]
   );
-  const selectedPoolWithPdf = selectedPoolItems.filter((item) => item.status !== "imported" && Boolean(item.pdfUrl)).length;
+  const selectedPoolWithPdf = selectedPoolItems.filter((item) => item.status !== "imported" && Boolean(item.pdfUrl || item.arxiv_id)).length;
 
   const visibleQuickCandidates = useMemo(
     () =>
@@ -294,7 +294,7 @@ export function DiscoveryWorkspace({
     );
     return {
       selectedNew: selectedNew.length,
-      selectedWithPdf: selectedNew.filter((item) => Boolean(item.pdfUrl)).length,
+      selectedWithPdf: selectedNew.filter((item) => Boolean(item.pdfUrl || item.arxiv_id)).length,
       visibleNew: visibleQuickCandidates.filter((item) => !item.existingPaperId).length
     };
   }, [visibleQuickCandidates, selectedQuickKeys]);
@@ -1562,7 +1562,7 @@ export function DiscoveryWorkspace({
                                 <FilePlus2 size={14} />
                                 导入
                               </button>
-                              {item.pdfUrl && (
+                              {(item.pdfUrl || item.arxiv_id) && (
                                 <button
                                   className="primary-action"
                                   type="button"
@@ -1928,7 +1928,7 @@ export function DiscoveryWorkspace({
                             <FilePlus2 size={14} />
                             {item.existingPaperId ? "打开已在库文献" : "导入元数据"}
                           </button>
-                          {item.pdfUrl && !item.existingPaperId && (
+                          {(item.pdfUrl || item.arxiv_id) && !item.existingPaperId && (
                             <button
                               className="primary-action"
                               type="button"

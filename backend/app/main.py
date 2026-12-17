@@ -43,6 +43,8 @@ from .secrets import (
     secrets_backend_label,
 )
 from .discovery import DiscoveryError
+from .discovery import collect_pdf_urls
+from .discovery import extract_arxiv_id
 from .discovery import search_discovery
 from .llm import DEFAULT_LLM_SETTINGS, LLMError, _safe_error_preview, chat, chat_stream, list_models
 from .metadata_enrichment import MetadataEnrichmentError
@@ -1690,53 +1692,66 @@ def import_discovered_paper(payload: DiscoveryImportPayload, background_tasks: B
         if existing:
             paper = _paper_detail(conn, existing)
             applied = _apply_enriched_metadata(paper["id"], paper, metadata, force=False)
-            downloaded_file = _download_discovery_pdf(paper["id"], metadata, parse_immediately=False) if payload.downloadPdf else None
-            knowledge_queued = False
-            if downloaded_file and downloaded_file.get("status") == "downloaded":
-                background_tasks.add_task(_parse_downloaded_paper_file, int(paper["id"]), int(downloaded_file["id"]), payload.buildKnowledge)
-                knowledge_queued = payload.buildKnowledge
-                downloaded_file["parseQueued"] = True
-            elif downloaded_file and payload.buildKnowledge:
-                background_tasks.add_task(_refresh_paper_after_pdf_id, int(paper["id"]))
-                knowledge_queued = True
-            if payload.candidateId:
-                _mark_discovery_candidate_imported(conn, payload.candidateId, int(paper["id"]))
-            return {
-                "paper": get_paper(paper["id"]),
-                "created": False,
-                "source": source,
-                "matchedBy": "discovery",
-                "confidence": metadata.get("confidence"),
-                "appliedFields": applied,
-                "downloadedFile": downloaded_file,
-                "knowledge": None,
-                "knowledgeQueued": knowledge_queued,
-            }
+        else:
+            paper = None
+            applied = []
+            cursor = conn.execute(
+                """
+                INSERT INTO papers(
+                    title, authors_json, year, doi, arxiv_id, venue, abstract,
+                    source, external_key, created_at, updated_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, 'metadata', ?, ?, ?)
+                """,
+                (
+                    metadata["title"],
+                    json_dump(_normalize_authors(metadata.get("authors") or [])),
+                    _clean_optional_string(metadata.get("year")),
+                    doi,
+                    arxiv_id,
+                    _clean_optional_string(metadata.get("venue")),
+                    _clean_optional_string(metadata.get("abstract")),
+                    external_key,
+                    now,
+                    now,
+                ),
+            )
+            paper_id = int(cursor.lastrowid)
 
-        cursor = conn.execute(
-            """
-            INSERT INTO papers(
-                title, authors_json, year, doi, arxiv_id, venue, abstract,
-                source, external_key, created_at, updated_at
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, 'metadata', ?, ?, ?)
-            """,
-            (
-                metadata["title"],
-                json_dump(_normalize_authors(metadata.get("authors") or [])),
-                _clean_optional_string(metadata.get("year")),
-                doi,
-                arxiv_id,
-                _clean_optional_string(metadata.get("venue")),
-                _clean_optional_string(metadata.get("abstract")),
-                external_key,
-                now,
-                now,
-            ),
-        )
-        paper_id = int(cursor.lastrowid)
+    if paper is not None:
+        paper_id = int(paper["id"])
+        downloaded_file = _download_discovery_pdf(paper_id, metadata, parse_immediately=False) if payload.downloadPdf else None
+        knowledge_queued = False
+        if downloaded_file and downloaded_file.get("status") == "downloaded":
+            background_tasks.add_task(_parse_downloaded_paper_file, paper_id, int(downloaded_file["id"]), payload.buildKnowledge)
+            knowledge_queued = payload.buildKnowledge
+            downloaded_file["parseQueued"] = True
+        elif downloaded_file and payload.buildKnowledge:
+            background_tasks.add_task(_refresh_paper_after_pdf_id, paper_id)
+            knowledge_queued = True
         if payload.candidateId:
+            with connect() as conn:
+                _mark_discovery_candidate_imported(conn, payload.candidateId, paper_id)
+        return {
+            "paper": get_paper(paper_id),
+            "created": False,
+            "source": source,
+            "matchedBy": "discovery",
+            "confidence": metadata.get("confidence"),
+            "appliedFields": applied,
+            "downloadedFile": downloaded_file,
+            "knowledge": None,
+            "knowledgeQueued": knowledge_queued,
+        }
+
+    try:
+        downloaded_file = _download_discovery_pdf(paper_id, metadata, parse_immediately=False) if payload.downloadPdf else None
+    except Exception:
+        with connect() as conn:
+            conn.execute("DELETE FROM papers WHERE id = ?", (paper_id,))
+        raise
+    if payload.candidateId:
+        with connect() as conn:
             _mark_discovery_candidate_imported(conn, payload.candidateId, paper_id)
-    downloaded_file = _download_discovery_pdf(paper_id, metadata, parse_immediately=False) if payload.downloadPdf else None
     knowledge_queued = False
     if downloaded_file and downloaded_file.get("status") == "downloaded":
         background_tasks.add_task(_parse_downloaded_paper_file, paper_id, int(downloaded_file["id"]), payload.buildKnowledge)
@@ -4304,6 +4319,15 @@ def _discovery_candidate_to_metadata(candidate: dict[str, Any]) -> dict[str, Any
     title = _clean_optional_string(candidate.get("title"))
     authors = _normalize_authors(candidate.get("authors") if isinstance(candidate.get("authors"), list) else [])
     source = _clean_optional_string(candidate.get("source")) or "discovery"
+    doi = _clean_optional_string(candidate.get("doi"))
+    raw_pdf_urls = candidate.get("pdfUrls") if isinstance(candidate.get("pdfUrls"), list) else []
+    pdf_url = _clean_optional_string(candidate.get("pdfUrl"))
+    url = _clean_optional_string(candidate.get("url"))
+    arxiv_id = _clean_optional_string(candidate.get("arxiv_id") or candidate.get("arxivId")) or extract_arxiv_id(
+        doi=doi,
+        urls=[url, pdf_url, *raw_pdf_urls],
+    )
+    explicit_pdf_urls = collect_pdf_urls(pdf_url, *raw_pdf_urls)
     metadata = {
         "source": source,
         "externalId": _clean_optional_string(candidate.get("externalId")),
@@ -4312,17 +4336,27 @@ def _discovery_candidate_to_metadata(candidate: dict[str, Any]) -> dict[str, Any
         "title": title,
         "authors": authors,
         "year": _clean_optional_string(candidate.get("year")),
-        "doi": _clean_optional_string(candidate.get("doi")),
-        "arxiv_id": _clean_optional_string(candidate.get("arxiv_id") or candidate.get("arxivId")),
+        "doi": doi,
+        "arxiv_id": arxiv_id,
         "venue": _clean_optional_string(candidate.get("venue")),
         "comment": _clean_optional_string(candidate.get("comment")),
         "abstract": _clean_optional_string(candidate.get("abstract")),
-        "url": _clean_optional_string(candidate.get("url")),
-        "pdfUrl": _clean_optional_string(candidate.get("pdfUrl")),
+        "url": url,
+        "pdfUrl": pdf_url,
+        "pdfUrls": explicit_pdf_urls,
         "citationCount": candidate.get("citationCount"),
         "isOpenAccess": bool(candidate.get("isOpenAccess")),
     }
     return metadata
+
+
+def _candidate_pdf_urls(metadata: dict[str, Any]) -> list[str]:
+    raw_urls = metadata.get("pdfUrls") if isinstance(metadata.get("pdfUrls"), list) else []
+    arxiv_id = _clean_optional_string(metadata.get("arxiv_id") or metadata.get("arxivId")) or extract_arxiv_id(
+        doi=metadata.get("doi"),
+        urls=[metadata.get("url"), metadata.get("pdfUrl"), *raw_urls],
+    )
+    return collect_pdf_urls(metadata.get("pdfUrl"), *raw_urls, arxiv_id=arxiv_id)
 
 
 DISCOVERY_PROFILE_SOURCES = {"auto", "arxiv", "openalex", "semantic_scholar", "crossref"}
@@ -4693,22 +4727,29 @@ def _store_discovery_pdf_check(conn: Any, candidate_id: int, result: dict[str, A
 
 def _check_discovery_pdf_availability(candidate: dict[str, Any]) -> dict[str, Any]:
     metadata = _discovery_candidate_to_metadata(candidate)
-    pdf_url = _clean_optional_string(metadata.get("pdfUrl"))
+    pdf_urls = _candidate_pdf_urls(metadata)
     checked_at = now_iso()
-    if not pdf_url:
-        return _discovery_pdf_check_result("missing", pdf_url, None, None, None, checked_at)
-    try:
-        with httpx.Client(timeout=12, follow_redirects=True, headers={"User-Agent": "PaperReadAgent/0.1 (mailto:local@example.invalid)"}, trust_env=False) as client:
-            response = client.head(pdf_url)
-            if response.status_code in {405, 501} or response.status_code >= 500 or _is_uninformative_pdf_probe(response):
-                response = client.get(pdf_url, headers={"Range": "bytes=0-0"})
-        return _discovery_pdf_check_from_response(pdf_url, response, checked_at)
-    except httpx.TimeoutException:
-        return _discovery_pdf_check_result("timeout", pdf_url, None, None, None, checked_at)
-    except httpx.RequestError as exc:
-        return _discovery_pdf_check_result("error", pdf_url, None, None, None, checked_at, message=f"PDF 检查失败：{exc}")
-    except Exception as exc:
-        return _discovery_pdf_check_result("error", pdf_url, None, None, None, checked_at, message=f"PDF 检查失败：{exc}")
+    if not pdf_urls:
+        return _discovery_pdf_check_result("missing", None, None, None, None, checked_at)
+    last_result: dict[str, Any] | None = None
+    for pdf_url in pdf_urls:
+        try:
+            with httpx.Client(timeout=12, follow_redirects=True, headers={"User-Agent": "PaperReadAgent/0.1 (mailto:local@example.invalid)"}, trust_env=False) as client:
+                response = client.head(pdf_url)
+                if response.status_code in {405, 501} or response.status_code >= 500 or _is_uninformative_pdf_probe(response):
+                    response = client.get(pdf_url, headers={"Range": "bytes=0-0"})
+            result = _discovery_pdf_check_from_response(pdf_url, response, checked_at)
+        except httpx.TimeoutException:
+            result = _discovery_pdf_check_result("timeout", pdf_url, None, None, None, checked_at)
+        except httpx.RequestError as exc:
+            result = _discovery_pdf_check_result("error", pdf_url, None, None, None, checked_at, message=f"PDF 检查失败：{exc}")
+        except Exception as exc:
+            result = _discovery_pdf_check_result("error", pdf_url, None, None, None, checked_at, message=f"PDF 检查失败：{exc}")
+        if result.get("ok"):
+            return result
+        if last_result is None:
+            last_result = result
+    return last_result or _discovery_pdf_check_result("missing", None, None, None, None, checked_at)
 
 
 def _is_uninformative_pdf_probe(response: httpx.Response) -> bool:
@@ -4813,36 +4854,49 @@ def _attach_discovery_existing_state(conn: Any, candidate: dict[str, Any]) -> di
 
 
 def _download_discovery_pdf(paper_id: int, metadata: dict[str, Any], parse_immediately: bool = True) -> dict[str, Any] | None:
-    pdf_url = _clean_optional_string(metadata.get("pdfUrl"))
-    if not pdf_url:
+    pdf_urls = _candidate_pdf_urls(metadata)
+    if not pdf_urls:
         return None
     now = now_iso()
     filename_seed = metadata.get("arxiv_id") or metadata.get("doi") or metadata.get("externalId") or metadata.get("title") or f"paper-{paper_id}"
     filename = _safe_pdf_filename(filename_seed)
     dest = get_data_dir() / "pdfs" / f"discovery-{paper_id}-{now.replace(':', '-').replace('.', '-')}-{filename}"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with httpx.Client(timeout=45, follow_redirects=True, headers={"User-Agent": "PaperReadAgent/0.1 (mailto:local@example.invalid)"}, trust_env=False) as client:
-            response = client.get(pdf_url)
-        if response.status_code >= 400:
-            raise HTTPException(status_code=502, detail=f"PDF 下载失败：HTTP {response.status_code}")
-        content_type = response.headers.get("content-type") or "application/pdf"
-        if "pdf" not in content_type.lower() and not pdf_url.lower().endswith(".pdf"):
-            raise HTTPException(status_code=502, detail=f"PDF 下载失败：返回内容不是 PDF（{content_type}）")
-        dest.write_bytes(response.content)
-        pdf_hash = file_hash(dest)
-        if parse_immediately:
-            page_count, parsed_text = inspect_pdf(dest)
-        else:
-            page_count, parsed_text = None, ""
-    except HTTPException:
+    downloaded_url: str | None = None
+    last_error: str | None = None
+    pdf_hash = ""
+    page_count: int | None = None
+    parsed_text = ""
+
+    for pdf_url in pdf_urls:
+        try:
+            with httpx.Client(timeout=45, follow_redirects=True, headers={"User-Agent": "PaperReadAgent/0.1 (mailto:local@example.invalid)"}, trust_env=False) as client:
+                response = client.get(pdf_url)
+            if response.status_code >= 400:
+                last_error = f"PDF 下载失败：HTTP {response.status_code}"
+                continue
+            content_type = response.headers.get("content-type") or "application/pdf"
+            content = response.content or b""
+            if b"%PDF-" not in content[:1024]:
+                last_error = f"PDF 下载失败：返回内容不是 PDF（{content_type}）"
+                continue
+            dest.write_bytes(content)
+            pdf_hash = file_hash(dest)
+            if parse_immediately:
+                page_count, parsed_text = inspect_pdf(dest)
+            else:
+                page_count, parsed_text = None, ""
+            downloaded_url = pdf_url
+            break
+        except Exception as exc:
+            if dest.exists():
+                dest.unlink(missing_ok=True)
+            last_error = f"PDF 下载失败：{exc}"
+
+    if not downloaded_url:
         if dest.exists():
             dest.unlink(missing_ok=True)
-        raise
-    except Exception as exc:
-        if dest.exists():
-            dest.unlink(missing_ok=True)
-        raise HTTPException(status_code=502, detail=f"PDF 下载失败：{exc}") from exc
+        raise HTTPException(status_code=502, detail=last_error or "PDF 下载失败")
 
     with connect() as conn:
         existing = conn.execute(
@@ -4879,6 +4933,7 @@ def _download_discovery_pdf(paper_id: int, metadata: dict[str, Any], parse_immed
         "id": file_id,
         "originalName": filename,
         "status": "downloaded",
+        "sourceUrl": downloaded_url,
         "pageCount": page_count,
         "sectionsCreated": sections_created,
     }
