@@ -1,6 +1,6 @@
 [package]
 name = "paper-read-agent"
-version = "0.3.0"
+version = "0.3.1"
 description = "Local-first paper reading agent"
 authors = ["HanWu0430 <1045404357@qq.com>"]
 license = "AGPL-3.0-only"

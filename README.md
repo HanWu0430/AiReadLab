@@ -11,18 +11,18 @@
     <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-111827?logo=apple" alt="macOS Apple Silicon" />
     <img src="https://img.shields.io/badge/Windows-x64-0078D4" alt="Windows x64" />
   </p>
-  <p><a href="https://github.com/HanWu0430/AiReadLab/releases/latest">下载安装</a> · <a href="#界面预览">界面预览</a> · <a href="#核心功能">核心功能</a> · <a href="#从源码运行">开发指南</a></p>
+  <p><a href="https://github.com/HanWu0430/AiReadLab/releases/latest">下载安装</a> · <a href="#功能演示">功能演示</a> · <a href="#界面预览">界面预览</a> · <a href="#核心功能">核心功能</a> · <a href="#从源码运行">开发指南</a></p>
 </div>
 
 ## 下载安装
 
-在 [GitHub Releases](https://github.com/HanWu0430/AiReadLab/releases/latest) 下载 **v0.3.0**。安装包已内置 Python 后端，日常使用无需安装 Python、Node.js 或 Rust。
+在 [GitHub Releases](https://github.com/HanWu0430/AiReadLab/releases/latest) 下载 **v0.3.1**。安装包已内置 Python 后端，日常使用无需安装 Python、Node.js 或 Rust。
 
 | 系统 | 下载 | 安装方式 |
 | --- | --- | --- |
-| macOS，Apple Silicon / M 系列 | [AiReadLab-v0.3.0-macOS-AppleSilicon.dmg](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.0/AiReadLab-v0.3.0-macOS-AppleSilicon.dmg) | 打开 DMG，将「艾瑞德」拖入「应用程序」 |
-| Windows，64 位 x64 | [AiReadLab-v0.3.0-Windows-x64-setup.exe](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.0/AiReadLab-v0.3.0-Windows-x64-setup.exe) | 双击安装程序，按向导操作 |
-| 文件校验 | [SHA256SUMS.txt](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.0/SHA256SUMS.txt) | 核对下载文件的 SHA-256 摘要 |
+| macOS，Apple Silicon / M 系列 | [AiReadLab-v0.3.1-macOS-AppleSilicon.dmg](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.1/AiReadLab-v0.3.1-macOS-AppleSilicon.dmg) | 打开 DMG，将「艾瑞德」拖入「应用程序」 |
+| Windows，64 位 x64 | [AiReadLab-v0.3.1-Windows-x64-setup.exe](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.1/AiReadLab-v0.3.1-Windows-x64-setup.exe) | 双击安装程序，按向导操作 |
+| 文件校验 | [SHA256SUMS.txt](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.1/SHA256SUMS.txt) | 核对下载文件的 SHA-256 摘要 |
 
 目前提供上述两种桌面安装包。Intel Mac、Windows ARM 和 Linux 暂无预构建安装包。
 
@@ -34,6 +34,19 @@
 > xattr -dr com.apple.quarantine "/Applications/艾瑞德.app"
 > ```
 > **Windows** 如出现 SmartScreen 提示，请先确认文件来源和校验值，再按需选择「更多信息 → 仍要运行」。受组织安全策略管理的电脑请遵循管理员要求。
+
+## 功能演示
+
+点击下方封面体验 [**在线交互式功能演示（Supademo，约 3 分钟）**](https://app.supademo.com/demo/cmxpz0y4m0ch0qmh1rtpapadv)，可按步骤自由点击浏览：
+
+[![AiReadLab 交互式功能演示](docs/screenshots/demo-cover.jpg)](https://app.supademo.com/demo/cmxpz0y4m0ch0qmh1rtpapadv)
+
+演示覆盖完整使用流程：
+1. **文献库管理与筛选**：按集合文件夹、阅读进度等多维度组合筛选，查看详情与手动入库。
+2. **论文发现与 AI 文献检索**：方向订阅追更、快速临时检索，以及对话式 AI 文献检索（PaperTable）——支持多轮调整条件、切换模型、相关性评分、**`+ Add columns` 结构化信息批量抽取**（如 Datasets 等）及一键存入本地文献库。
+3. **PDF 精读与 AI 助手**：打开论文进行划词翻译与批注，在侧边打开 AI 助手切换模型、调用推荐任务与快捷技能（如 `/digest`），并查看基于本地文献库的检索过程与引用证据，**一键跳转到原文对应段落**。
+
+> 该交互式演示基于公开论文（如组合图像检索方向）与真实 AI 输出录制，不含 API Key 或敏感凭据。
 
 ## 界面预览
 
@@ -61,7 +74,7 @@
 
 | 工作环节 | 功能 |
 | --- | --- |
-| 发现论文 | 聚合 arXiv、OpenAlex、Semantic Scholar、Crossref，支持研究方向订阅、候选收藏与忽略、去重、下载及导入 |
+| 发现论文 | 聚合 arXiv、OpenAlex、Semantic Scholar、Crossref，支持研究方向订阅、快速检索、**PaperTable 对话式 AI 文献检索与结构化列抽取**、候选收藏与忽略、去重、下载及导入 |
 | 管理文献 | 导入本地 PDF、DOI / arXiv 链接、BibTeX、RIS、CSL JSON，维护集合、标签、阅读进度和文件健康状态 |
 | 同步已有文献库 | 只读同步 Zotero SQLite，导入 Mendeley 本地缓存，或配置 Mendeley OAuth 云端同步 |
 | 精读 PDF | EmbedPDF / WASM 阅读引擎，多论文标签页、目录、缩略图、书签、全文检索、高亮、划词翻译和引用跳转 |

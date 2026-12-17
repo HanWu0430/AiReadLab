@@ -4,6 +4,20 @@ All notable changes to **AiReadLab (艾瑞德)** will be documented in this file
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-17
+
+### Added
+
+- Interactive Supademo walkthrough section and cover preview in Chinese and English READMEs.
+- Direct **Download arXiv PDF** action button on the empty PDF reader placeholder when a paper has an `arxiv_id`.
+
+### Fixed
+
+- Improved OpenAlex, Crossref, Semantic Scholar, and arXiv PDF URL resolution: inspect `locations[*].pdf_url`, `.pdf`-ending `open_access.oa_url` / `landing_page_url`, and `ids.arxiv`, with automatic `arxiv_id` PDF fallback and cross-source field merging during deduplication.
+- Removed the `source == "arxiv"` restriction for PaperTable arXiv PDF fallbacks, hydrated missing `pdfUrl` on saved PaperTable rows, and updated the inline PaperTable bookmark action to download PDFs automatically when available.
+- Added multi-URL fallback, `%PDF-` magic-header validation (preventing HTML paywall pages from being saved as PDFs), and rollback of newly created paper rows if a PDF-required discovery import fails.
+- Sealed and verified macOS app resources with ad-hoc signing before DMG packaging.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

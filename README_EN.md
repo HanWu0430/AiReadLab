@@ -9,17 +9,18 @@
     <a href="https://github.com/HanWu0430/AiReadLab/actions/workflows/ci.yml"><img src="https://github.com/HanWu0430/AiReadLab/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0" /></a>
   </p>
+  <p><a href="https://github.com/HanWu0430/AiReadLab/releases/latest">Download</a> · <a href="#interactive-demo">Demo</a> · <a href="#screenshots">Screenshots</a> · <a href="#features">Features</a> · <a href="#development">Development</a></p>
 </div>
 
 ## Download
 
-Get **v0.3.0** from [GitHub Releases](https://github.com/HanWu0430/AiReadLab/releases/latest). Installers include the Python backend. Python, Node.js, and Rust are unnecessary for normal use.
+Get **v0.3.1** from [GitHub Releases](https://github.com/HanWu0430/AiReadLab/releases/latest). Installers include the Python backend. Python, Node.js, and Rust are unnecessary for normal use.
 
 | Platform | Asset | Installation |
 | --- | --- | --- |
-| macOS, Apple Silicon / M-series | [AiReadLab-v0.3.0-macOS-AppleSilicon.dmg](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.0/AiReadLab-v0.3.0-macOS-AppleSilicon.dmg) | Open the DMG and drag 艾瑞德 into Applications |
-| Windows, x64 | [AiReadLab-v0.3.0-Windows-x64-setup.exe](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.0/AiReadLab-v0.3.0-Windows-x64-setup.exe) | Run the installer |
-| Integrity checks | [SHA256SUMS.txt](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.0/SHA256SUMS.txt) | Compare the downloaded file's SHA-256 hash |
+| macOS, Apple Silicon / M-series | [AiReadLab-v0.3.1-macOS-AppleSilicon.dmg](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.1/AiReadLab-v0.3.1-macOS-AppleSilicon.dmg) | Open the DMG and drag 艾瑞德 into Applications |
+| Windows, x64 | [AiReadLab-v0.3.1-Windows-x64-setup.exe](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.1/AiReadLab-v0.3.1-Windows-x64-setup.exe) | Run the installer |
+| Integrity checks | [SHA256SUMS.txt](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.1/SHA256SUMS.txt) | Compare the downloaded file's SHA-256 hash |
 
 Prebuilt packages currently cover these two platforms. Intel Mac, Windows ARM, and Linux packages are unavailable.
 
@@ -31,6 +32,19 @@ Prebuilt packages currently cover these two platforms. Intel Mac, Windows ARM, a
 > xattr -dr com.apple.quarantine "/Applications/艾瑞德.app"
 > ```
 > On **Windows**, verify the source and checksum before choosing More info → Run anyway in SmartScreen, if appropriate. Follow your administrator's policies on managed computers.
+
+## Interactive Demo
+
+Click the banner below to walk through the [**interactive Supademo walkthrough (~3 min, Chinese UI)**](https://app.supademo.com/demo/cmxpz0y4m0ch0qmh1rtpapadv) at your own pace:
+
+[![AiReadLab interactive demo](docs/screenshots/demo-cover.jpg)](https://app.supademo.com/demo/cmxpz0y4m0ch0qmh1rtpapadv)
+
+What it covers:
+1. **Library organization & filtering**: Combine collection folders, reading status, and metadata filters, inspect details, and add papers.
+2. **Paper discovery & AI search**: Saved topic feeds, quick keyword search, and conversational AI search (PaperTable) with multi-turn refinement, model switching, relevance scoring, **`+ Add columns` structured extraction** (e.g., datasets), and one-click save to library.
+3. **PDF reading & AI assistant**: Selection translation, annotations, dockable AI assistant with model switching, quick skills (e.g., `/digest`), visible library-retrieval steps, and **one-click jump from citations back to the source passage**.
+
+> Recorded using public papers and live AI outputs; contains no API keys or private credentials.
 
 ## Screenshots
 
@@ -52,7 +66,7 @@ Captured from the current application with a separate, fictional demo library. S
 
 | Workflow | Capabilities |
 | --- | --- |
-| Discover | arXiv, OpenAlex, Semantic Scholar, Crossref, saved topics, candidate curation, deduplication, PDF download and import |
+| Discover | arXiv, OpenAlex, Semantic Scholar, Crossref, saved topics, quick search, **PaperTable conversational AI search & structured column extraction**, candidate curation, deduplication, PDF download and import |
 | Organize | Local PDF, DOI / arXiv, BibTeX, RIS, CSL JSON, collections, tags, reading status and file health |
 | Sync | Read-only Zotero SQLite sync, Mendeley cache import, optional Mendeley OAuth cloud sync |
 | Read | EmbedPDF / WASM, multiple paper tabs, outline, thumbnails, bookmarks, search, highlights, selection translation and citation navigation |
