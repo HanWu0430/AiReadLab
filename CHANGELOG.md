@@ -4,6 +4,21 @@ All notable changes to **AiReadLab (艾瑞德)** will be documented in this file
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-18
+
+### Added
+
+- Expanded sanitized AI configuration export/import (`version: 2`) to include Embedding, Reranker, and default translation language settings alongside provider channels and tier routing, while excluding all API keys; importing automatically refreshes the Settings dialog state.
+
+### Changed
+
+- Redesigned the Settings **AI Services** and **Tier Routing** sections into dedicated cards with integrated default translation language controls, a structured tier routing table, and responsive layout polish.
+- Improved PDF reader responsive layout and toolbar wrapping with container-query popover guards and viewport media queries to prevent overlapping panels when zooming or resizing.
+
+### Fixed
+
+- Suppressed the extra Windows console window in release Tauri desktop builds (`windows_subsystem = "windows"`) and added `CREATE_NO_WINDOW` when spawning skill script subprocesses on Windows.
+
 ## [0.3.1] - 2026-12-17
 
 ### Added

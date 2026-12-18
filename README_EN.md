@@ -14,13 +14,13 @@
 
 ## Download
 
-Get **v0.3.1** from [GitHub Releases](https://github.com/HanWu0430/AiReadLab/releases/latest). Installers include the Python backend. Python, Node.js, and Rust are unnecessary for normal use.
+Get **v0.3.2** from [GitHub Releases](https://github.com/HanWu0430/AiReadLab/releases/latest). Installers include the Python backend. Python, Node.js, and Rust are unnecessary for normal use.
 
 | Platform | Asset | Installation |
 | --- | --- | --- |
-| macOS, Apple Silicon / M-series | [AiReadLab-v0.3.1-macOS-AppleSilicon.dmg](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.1/AiReadLab-v0.3.1-macOS-AppleSilicon.dmg) | Open the DMG and drag 艾瑞德 into Applications |
-| Windows, x64 | [AiReadLab-v0.3.1-Windows-x64-setup.exe](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.1/AiReadLab-v0.3.1-Windows-x64-setup.exe) | Run the installer |
-| Integrity checks | [SHA256SUMS.txt](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.1/SHA256SUMS.txt) | Compare the downloaded file's SHA-256 hash |
+| macOS, Apple Silicon / M-series | [AiReadLab-v0.3.2-macOS-AppleSilicon.dmg](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.2/AiReadLab-v0.3.2-macOS-AppleSilicon.dmg) | Open the DMG and drag 艾瑞德 into Applications |
+| Windows, x64 | [AiReadLab-v0.3.2-Windows-x64-setup.exe](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.2/AiReadLab-v0.3.2-Windows-x64-setup.exe) | Run the installer |
+| Integrity checks | [SHA256SUMS.txt](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.2/SHA256SUMS.txt) | Compare the downloaded file's SHA-256 hash |
 
 Prebuilt packages currently cover these two platforms. Intel Mac, Windows ARM, and Linux packages are unavailable.
 

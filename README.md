@@ -16,13 +16,13 @@
 
 ## 下载安装
 
-在 [GitHub Releases](https://github.com/HanWu0430/AiReadLab/releases/latest) 下载 **v0.3.1**。安装包已内置 Python 后端，日常使用无需安装 Python、Node.js 或 Rust。
+在 [GitHub Releases](https://github.com/HanWu0430/AiReadLab/releases/latest) 下载 **v0.3.2**。安装包已内置 Python 后端，日常使用无需安装 Python、Node.js 或 Rust。
 
 | 系统 | 下载 | 安装方式 |
 | --- | --- | --- |
-| macOS，Apple Silicon / M 系列 | [AiReadLab-v0.3.1-macOS-AppleSilicon.dmg](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.1/AiReadLab-v0.3.1-macOS-AppleSilicon.dmg) | 打开 DMG，将「艾瑞德」拖入「应用程序」 |
-| Windows，64 位 x64 | [AiReadLab-v0.3.1-Windows-x64-setup.exe](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.1/AiReadLab-v0.3.1-Windows-x64-setup.exe) | 双击安装程序，按向导操作 |
-| 文件校验 | [SHA256SUMS.txt](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.1/SHA256SUMS.txt) | 核对下载文件的 SHA-256 摘要 |
+| macOS，Apple Silicon / M 系列 | [AiReadLab-v0.3.2-macOS-AppleSilicon.dmg](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.2/AiReadLab-v0.3.2-macOS-AppleSilicon.dmg) | 打开 DMG，将「艾瑞德」拖入「应用程序」 |
+| Windows，64 位 x64 | [AiReadLab-v0.3.2-Windows-x64-setup.exe](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.2/AiReadLab-v0.3.2-Windows-x64-setup.exe) | 双击安装程序，按向导操作 |
+| 文件校验 | [SHA256SUMS.txt](https://github.com/HanWu0430/AiReadLab/releases/download/v0.3.2/SHA256SUMS.txt) | 核对下载文件的 SHA-256 摘要 |
 
 目前提供上述两种桌面安装包。Intel Mac、Windows ARM 和 Linux 暂无预构建安装包。
 
