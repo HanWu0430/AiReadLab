@@ -12837,7 +12837,7 @@ button > span,
   gap: 4px;
 }
 
-/* ===== Multi-Provider Hub (CC-Switch / Cockpit Style) ===== */
+/* ===== Multi-Provider Hub ===== */
 
 .provider-hub {
   display: flex;

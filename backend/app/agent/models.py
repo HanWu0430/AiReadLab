@@ -116,6 +116,9 @@ class RoutingSavePayload(BaseModel):
 class ProviderImportPayload(BaseModel):
     providers: list[ProviderSavePayload] = Field(default_factory=list)
     routing: RoutingSavePayload | None = None
+    embedding: dict[str, Any] | None = None
+    reranker: dict[str, Any] | None = None
+    defaultLanguage: str | None = None
 
 
 class SkillSavePayload(BaseModel):

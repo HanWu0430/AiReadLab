@@ -195,6 +195,44 @@ export function SettingsDialog({
     void load();
   }, [setMessage]);
 
+  const reloadImportedSettings = useCallback(async () => {
+    try {
+      const [value, nextEmbeddingStatus] = await Promise.all([
+        api.getSettings(),
+        api.getKnowledgeEmbeddingStatus().catch(() => null)
+      ]);
+      const next = { ...emptySettings, ...value };
+      setSettings(next);
+      onSettingsChanged(next);
+      setZoteroPath(next.zoteroPath ?? "");
+      setMendeleyPath(next.mendeleyPath ?? "");
+      setEmbeddingStatus(nextEmbeddingStatus);
+      setEmbeddingTest(null);
+      setRerankerTest(null);
+      setSavedSnapshot(settingsSnapshot(next, next.zoteroPath ?? "", next.mendeleyPath ?? "", null));
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error));
+    }
+  }, [onSettingsChanged, setMessage]);
+
+  const languageSlot = useMemo(
+    () => (
+      <div className="provider-language-row" data-tour-id="settings-language">
+        <div className="provider-language-copy">
+          <strong>默认翻译语言</strong>
+          <small>PDF 划词翻译与快捷译文卡片默认输出的目标语言。</small>
+        </div>
+        <input
+          aria-label="默认翻译语言"
+          value={settings.defaultLanguage ?? ""}
+          placeholder="例如：中文"
+          onChange={(event) => setSettings((prev) => ({ ...prev, defaultLanguage: event.target.value }))}
+        />
+      </div>
+    ),
+    [settings.defaultLanguage]
+  );
+
   const scrollToSection = useCallback((sectionId: SettingsSectionId) => {
     setActiveSection(sectionId);
     const container = contentRef.current;
@@ -998,21 +1036,13 @@ export function SettingsDialog({
                   </div>
                 </section>
 
-                <section className="settings-card" ref={(element) => { sectionRefs.current.ai = element; }}>
-                  <div className="settings-card-header">
-                    <div>
-                      <h3>AI 服务与多模型路由</h3>
-                      <p>管理多渠道供应商与模型池，配置自动档位路由与故障备用链。</p>
-                    </div>
-                  </div>
-                  <div className="settings-grid">
-                    <MemoProviderHubPanel setMessage={setMessage} />
-                    <label data-tour-id="settings-language">
-                      默认翻译语言
-                      <input value={settings.defaultLanguage ?? ""} onChange={(event) => setSettings({ ...settings, defaultLanguage: event.target.value })} />
-                    </label>
-                  </div>
-                </section>
+                <div className="settings-ai-anchor" ref={(element) => { sectionRefs.current.ai = element; }}>
+                  <MemoProviderHubPanel
+                    setMessage={setMessage}
+                    onImported={reloadImportedSettings}
+                    languageSlot={languageSlot}
+                  />
+                </div>
 
                 <section className="settings-card">
                   <div className="settings-card-header" data-tour-id="settings-embedding">

@@ -371,15 +371,29 @@ export const agentApi = {
     agentRequest<LLMRoutingConfig>("/agent/routing", { method: "PUT", body: JSON.stringify(payload) }),
   listSelectableModels: () => agentRequest<SelectableModelsCatalog>("/agent/models"),
   exportProviders: () =>
-    agentRequest<{ version: number; providers: SaveProviderPayload[]; routing: LLMRoutingConfig }>(
-      "/agent/providers/export",
-      { method: "POST" }
-    ),
-  importProviders: (payload: { providers: SaveProviderPayload[]; routing?: SaveRoutingPayload }) =>
-    agentRequest<{ imported: number; items: LLMProviderProfile[]; routing: LLMRoutingConfig }>(
-      "/agent/providers/import",
-      { method: "POST", body: JSON.stringify(payload) }
-    ),
+    agentRequest<{
+      version: number;
+      providers: SaveProviderPayload[];
+      routing: LLMRoutingConfig;
+      embedding?: Record<string, unknown>;
+      reranker?: Record<string, unknown>;
+      defaultLanguage?: string;
+    }>("/agent/providers/export", { method: "POST" }),
+  importProviders: (payload: {
+    providers: SaveProviderPayload[];
+    routing?: SaveRoutingPayload;
+    embedding?: Record<string, unknown>;
+    reranker?: Record<string, unknown>;
+    defaultLanguage?: string;
+  }) =>
+    agentRequest<{
+      imported: number;
+      items: LLMProviderProfile[];
+      routing: LLMRoutingConfig;
+      retrievalImported?: boolean;
+      embedding?: Record<string, unknown>;
+      reranker?: Record<string, unknown>;
+    }>("/agent/providers/import", { method: "POST", body: JSON.stringify(payload) }),
 
   // Literature Search Papertables
   listSessionPapertables: (sessionId: string) =>

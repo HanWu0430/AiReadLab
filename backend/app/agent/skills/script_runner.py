@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -91,6 +92,10 @@ async def execute_skill_script_tool(
     if context.get("dataDir"):
         env["AIREADLAB_DATA_DIR"] = str(context["dataDir"])
 
+    kwargs: dict[str, Any] = {}
+    if sys.platform == "win32" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         stdin=asyncio.subprocess.PIPE,
@@ -98,6 +103,7 @@ async def execute_skill_script_tool(
         stderr=asyncio.subprocess.PIPE,
         cwd=str(skill_dir),
         env=env,
+        **kwargs,
     )
     try:
         stdout_bytes, stderr_bytes = await asyncio.wait_for(

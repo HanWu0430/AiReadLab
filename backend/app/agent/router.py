@@ -5,7 +5,7 @@ from typing import Any
 from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Request, UploadFile
 from fastapi.responses import PlainTextResponse, StreamingResponse
 
-from ..database import connect, get_skills_dir, init_db, json_dump
+from ..database import connect, get_setting, get_skills_dir, init_db, json_dump, upsert_setting
 from .actions import confirm_action_proposal, reject_action_proposal
 from .models import (
     AgentSettingsPayload,
@@ -435,13 +435,42 @@ def list_selectable_models_endpoint() -> dict[str, Any]:
         return build_selectable_models_catalog(conn)
 
 
+def _split_public_embedding_and_reranker(raw_embedding: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Separate normalized, secret-free retrieval settings into embedding and reranker blocks."""
+    embedding_block = {
+        key: value
+        for key, value in raw_embedding.items()
+        if key.startswith("embedding") and "ApiKey" not in key
+    }
+    reranker_block = {
+        key: value
+        for key, value in raw_embedding.items()
+        if key.startswith("reranker") and "ApiKey" not in key
+    }
+    return embedding_block, reranker_block
+
+
 @router.post("/providers/export")
 def export_llm_providers_endpoint() -> dict[str, Any]:
-    """Export sanitized provider pool & routing config (API keys excluded)."""
+    """Export sanitized provider pool, routing, embedding, and reranker config (API keys excluded)."""
+    from .. import main as main_app
+    from ..llm import DEFAULT_LLM_SETTINGS
+    from ..secrets import split_secret_fields
+
     init_db()
     with connect() as conn:
         items = list_providers(conn)
         routing = get_routing_config(conn)
+        normalized_emb = main_app._normalize_embedding_settings(
+            get_setting(conn, "embedding", main_app.DEFAULT_EMBEDDING_SETTINGS)
+        )
+        public_emb, _ = split_secret_fields("embedding", normalized_emb)
+        llm_settings = get_setting(conn, "llm", DEFAULT_LLM_SETTINGS)
+    embedding_block, reranker_block = _split_public_embedding_and_reranker(public_emb)
+    default_language = str(
+        (llm_settings.get("defaultLanguage") if isinstance(llm_settings, dict) else None)
+        or DEFAULT_LLM_SETTINGS["defaultLanguage"]
+    )
     sanitized = [
         {
             "id": item["id"],
@@ -461,11 +490,22 @@ def export_llm_providers_endpoint() -> dict[str, Any]:
         }
         for item in items
     ]
-    return {"version": 1, "providers": sanitized, "routing": routing}
+    return {
+        "version": 2,
+        "providers": sanitized,
+        "routing": routing,
+        "embedding": embedding_block,
+        "reranker": reranker_block,
+        "defaultLanguage": default_language,
+    }
 
 
 @router.post("/providers/import")
 def import_llm_providers_endpoint(payload: ProviderImportPayload) -> dict[str, Any]:
+    from .. import main as main_app
+    from ..llm import DEFAULT_LLM_SETTINGS
+    from ..secrets import persist_secret_fields
+
     init_db()
     imported: list[dict[str, Any]] = []
     with connect() as conn:
@@ -480,7 +520,44 @@ def import_llm_providers_endpoint(payload: ProviderImportPayload) -> dict[str, A
                 existing_ids.add(created["id"])
                 imported.append(created)
         routing = save_routing_config(conn, payload.routing.model_dump(exclude_none=True)) if payload.routing else get_routing_config(conn)
-    return {"imported": len(imported), "items": imported, "routing": routing}
+
+        retrieval_imported = False
+        if payload.embedding is not None or payload.reranker is not None:
+            previous_emb = get_setting(conn, "embedding", main_app.DEFAULT_EMBEDDING_SETTINGS)
+            merged_emb = dict(previous_emb) if isinstance(previous_emb, dict) else {}
+            for block in (payload.embedding, payload.reranker):
+                if not isinstance(block, dict):
+                    continue
+                for key, value in block.items():
+                    if "ApiKey" in key:
+                        continue
+                    merged_emb[key] = value
+            normalized_emb = main_app._normalize_embedding_settings(merged_emb)
+            persist_secret_fields(conn, "embedding", normalized_emb)
+            retrieval_imported = True
+        else:
+            normalized_emb = main_app._normalize_embedding_settings(
+                get_setting(conn, "embedding", main_app.DEFAULT_EMBEDDING_SETTINGS)
+            )
+
+        if payload.defaultLanguage and payload.defaultLanguage.strip():
+            current_llm = get_setting(conn, "llm", DEFAULT_LLM_SETTINGS)
+            updated_llm = {
+                **DEFAULT_LLM_SETTINGS,
+                **(current_llm if isinstance(current_llm, dict) else {}),
+                "defaultLanguage": payload.defaultLanguage.strip(),
+            }
+            upsert_setting(conn, "llm", updated_llm)
+
+    embedding_block, reranker_block = _split_public_embedding_and_reranker(normalized_emb)
+    return {
+        "imported": len(imported),
+        "items": imported,
+        "routing": routing,
+        "retrievalImported": retrieval_imported,
+        "embedding": embedding_block,
+        "reranker": reranker_block,
+    }
 
 
 # ===== Literature Search Papertables (.papertable Artifacts) =====

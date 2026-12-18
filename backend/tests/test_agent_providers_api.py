@@ -114,13 +114,40 @@ def test_provider_lazy_migration_crud_secrets_health_and_export_import(tmp_path,
         assert refreshed[ds["id"]]["lastStatus"] == "ok"
         assert refreshed[default_provider["id"]]["lastStatus"] == "error"
 
-        # 5. Export sanitized JSON (zero secrets) and re-import a new provider cleanly
+        # 4b. Configure Embedding and Reranker settings with secrets, then verify export/import
+        emb_save = client.post(
+            "/settings/llm",
+            json={
+                "embeddingProvider": "openai_compatible",
+                "embeddingBaseUrl": "http://172.31.170.194:8083/v1",
+                "embeddingApiKey": "sk-embedding-secret-789",
+                "embeddingModel": "Qwen3-Embedding-0.6B",
+                "embeddingDimension": 1024,
+                "embeddingPath": "/embeddings",
+                "embeddingBatchSize": 10,
+                "rerankerEnabled": True,
+                "rerankerBaseUrl": "http://172.31.170.194:8084/v1",
+                "rerankerApiKey": "sk-reranker-secret-012",
+                "rerankerModel": "Qwen3-Reranker-0.6B",
+                "rerankerPath": "/rerank",
+                "rerankerTopN": 8,
+            },
+        )
+        assert emb_save.status_code == 200
+
+        # 5. Export sanitized JSON (zero secrets) and re-import providers + retrieval cleanly
         exported = client.post("/agent/providers/export")
         assert exported.status_code == 200
         exp_data = exported.json()
         assert "sk-legacy-secret-123" not in json.dumps(exp_data)
         assert "sk-deepseek-secret-456" not in json.dumps(exp_data)
+        assert "sk-embedding-secret-789" not in json.dumps(exp_data)
+        assert "sk-reranker-secret-012" not in json.dumps(exp_data)
         assert len(exp_data["providers"]) == 2
+        assert exp_data["embedding"]["embeddingModel"] == "Qwen3-Embedding-0.6B"
+        assert exp_data["embedding"]["embeddingDimension"] == 1024
+        assert exp_data["reranker"]["rerankerEnabled"] is True
+        assert exp_data["reranker"]["rerankerModel"] == "Qwen3-Reranker-0.6B"
 
         imp_res = client.post(
             "/agent/providers/import",
@@ -135,11 +162,33 @@ def test_provider_lazy_migration_crud_secrets_health_and_export_import(tmp_path,
                         "models": ["qwen2.5:14b"],
                         "enabled": True,
                     }
-                ]
+                ],
+                "embedding": {
+                    "embeddingProvider": "openai_compatible",
+                    "embeddingBaseUrl": "http://172.31.170.194:8083/v1",
+                    "embeddingModel": "Qwen3-Embedding-0.6B",
+                    "embeddingDimension": 1024,
+                    "embeddingApiKey": "sk-should-be-ignored",
+                },
+                "reranker": {
+                    "rerankerEnabled": True,
+                    "rerankerBaseUrl": "http://172.31.170.194:8084/v1",
+                    "rerankerModel": "Qwen3-Reranker-0.6B",
+                    "rerankerApiKey": "sk-should-also-be-ignored",
+                },
+                "defaultLanguage": "简体中文",
             },
         )
         assert imp_res.status_code == 200
-        assert imp_res.json()["imported"] == 1
+        imp_body = imp_res.json()
+        assert imp_body["imported"] == 1
+        assert imp_body["retrievalImported"] is True
+        settings_after = client.get("/settings").json()
+        assert settings_after["embeddingModel"] == "Qwen3-Embedding-0.6B"
+        assert settings_after["embeddingApiKeySet"] is True
+        assert settings_after["rerankerModel"] == "Qwen3-Reranker-0.6B"
+        assert settings_after["rerankerApiKeySet"] is True
+        assert settings_after["defaultLanguage"] == "简体中文"
 
         # 6. Delete works when >1 providers exist
         del_res = client.delete(f"/agent/providers/{default_provider['id']}")

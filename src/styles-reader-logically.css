@@ -208,7 +208,7 @@
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 348px;
+  grid-template-columns: minmax(0, 1fr) clamp(288px, 28vw, 348px);
   background: var(--lg-canvas-bg);
   transition: grid-template-columns 0.18s ease;
 }
@@ -232,19 +232,22 @@
 
 /* ---------- Top Reader Toolbar (Logically Three-Zone Chrome) ---------- */
 .workspace.reader-logically .pdf-toolbar {
+  width: 100%;
+  max-width: 100%;
   min-height: 46px;
   height: auto;
   padding: 7px 14px;
+  box-sizing: border-box;
   background: var(--lg-surface);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   border-bottom: 1px solid var(--lg-border);
   box-shadow: none;
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 6px 10px;
   overflow: visible;
   position: relative;
   z-index: 30;
@@ -252,9 +255,12 @@
 
 .workspace.reader-logically .pdf-toolbar-group {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .workspace.reader-logically .pdf-toolbar-left {
@@ -432,12 +438,18 @@
 }
 
 /* Right toolbar search input */
+.workspace.reader-logically .toolbar-search-container {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .workspace.reader-logically .lg-toolbar-search {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 30px;
   width: 176px;
+  max-width: 100%;
   padding: 0 9px;
   border-radius: var(--lg-p-radius-md);
   border: 1px solid var(--lg-border);
@@ -449,6 +461,7 @@
 .workspace.reader-logically .lg-toolbar-search.has-query,
 .workspace.reader-logically .lg-toolbar-search:focus-within {
   width: 236px;
+  max-width: 100%;
   background: var(--lg-surface);
   border-color: var(--lg-border-strong);
   box-shadow: 0 0 0 2px rgba(24, 24, 27, 0.05);
@@ -538,12 +551,16 @@
 .workspace.reader-logically .lg-nav-popover {
   left: 0;
   width: 312px;
+  width: min(312px, calc(100cqw - 24px));
+  max-width: calc(100vw - 24px);
   max-height: min(560px, 72vh);
 }
 
 .workspace.reader-logically .lg-search-popover {
   right: 0;
   width: 320px;
+  width: min(320px, calc(100cqw - 24px));
+  max-width: calc(100vw - 24px);
   max-height: min(460px, 65vh);
 }
 
@@ -775,6 +792,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
 }
 
 .workspace.reader-logically .lg-inspector-top {
@@ -803,6 +821,7 @@
 .workspace.reader-logically .lg-inspector-top .assistant-tabs button {
   height: 29px;
   min-height: 29px;
+  min-width: 0;
   border: none;
   border-radius: 7px;
   background: transparent;
@@ -811,6 +830,9 @@
   font-weight: 500;
   padding: 0 8px;
   gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   box-shadow: none;
 }
 
@@ -850,6 +872,9 @@
 }
 
 .workspace.reader-logically .lg-busy-badge {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 11px;
   font-weight: 500;
   color: var(--lg-tool-active-fg);
@@ -1506,10 +1531,25 @@
 }
 
 /* ---------- Responsive Toolbar Container Queries (Keeps Popovers Unclipped) ---------- */
+@container pdfcol (max-width: 1140px) {
+  .workspace.reader-logically .pdf-toolbar-right-actions {
+    margin-left: auto;
+    justify-content: flex-end;
+  }
+}
+
 @container pdfcol (max-width: 980px) {
   .workspace.reader-logically .pdf-toolbar {
     padding: 7px 10px;
     gap: 6px;
+  }
+
+  .workspace.reader-logically .pdf-toolbar-center {
+    gap: 3px;
+  }
+
+  .workspace.reader-logically .toolbar-divider {
+    margin: 0 2px;
   }
 
   .workspace.reader-logically .pdf-toolbar .lg-toolbar-pill {
@@ -1527,6 +1567,10 @@
 }
 
 @container pdfcol (max-width: 780px) {
+  .workspace.reader-logically .pdf-toolbar-center {
+    margin: 0;
+  }
+
   .workspace.reader-logically .pdf-toolbar .lg-ai-toggle span {
     display: none;
   }
@@ -1557,7 +1601,78 @@
     row-gap: 6px;
   }
 
+  .workspace.reader-logically .pdf-toolbar-group {
+    width: auto;
+  }
+
   .workspace.reader-logically .pdf-toolbar-center {
     margin: 0;
+  }
+}
+
+@container pdfcol (max-width: 420px) {
+  .workspace.reader-logically .pdf-toolbar-right-actions {
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+
+  .workspace.reader-logically .lg-search-popover {
+    left: 0;
+    right: auto;
+  }
+}
+
+/* ---------- Viewport Media Guards (Prevent Legacy styles.css Overlap on Zoom/Resize) ---------- */
+@media (max-width: 1080px) {
+  .app-layout--reading .agent-drawer.docked.dock-left {
+    left: 0;
+    right: auto;
+    box-shadow: 12px 0 36px rgba(15, 23, 42, 0.14);
+  }
+}
+
+@media (max-width: 980px) {
+  .app-layout--reading .workspace-surface {
+    overflow: hidden;
+  }
+
+  .workspace.reader-logically .assistant-pane {
+    border-left: 1px solid var(--lg-border);
+    border-top: 0;
+  }
+
+  .workspace.reader-logically.assistant-collapsed .assistant-pane {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .app-layout--reading .workspace-surface {
+    overflow-y: auto;
+  }
+
+  .workspace.reader-logically {
+    height: auto;
+    min-height: 100%;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(420px, 65vh) auto;
+  }
+
+  .workspace.reader-logically.assistant-collapsed,
+  .workspace.reader-logically.reader-focus-mode,
+  .workspace.reader-logically.reader-focus-mode.assistant-collapsed {
+    height: 100%;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .workspace.reader-logically .assistant-pane {
+    display: flex;
+    border-left: 0;
+    border-top: 1px solid var(--lg-border);
+  }
+
+  .workspace.reader-logically.assistant-collapsed .assistant-pane {
+    display: none;
   }
 }
