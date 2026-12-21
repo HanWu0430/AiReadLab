@@ -48,7 +48,7 @@ What it covers:
 
 ## Screenshots
 
-Captured from the current application with a separate, fictional demo library. Screenshots contain no private papers, API keys, or real AI-generated results.
+Captured from the current application using public academic papers (e.g., ViT and Composed Image Retrieval) and live AI outputs; contains no API keys or sensitive credentials.
 
 ### Library
 
@@ -57,6 +57,10 @@ Captured from the current application with a separate, fictional demo library. S
 ### PDF reader and AI assistant
 
 ![PDF reader and AI assistant](docs/screenshots/reader-agent.png)
+
+### AI literature search (PaperTable)
+
+![PaperTable AI literature search and structured columns](docs/screenshots/papertable.png)
 
 ### Discovery
 
