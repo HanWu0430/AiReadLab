@@ -11,7 +11,7 @@ import {
   Upload,
   XCircle
 } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type MutableRefObject, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { agentApi, type SaveProviderPayload } from "../../lib/agent-api";
 import type {
   LLMProviderPreset,
@@ -25,13 +25,25 @@ type ProviderHubPanelProps = {
   setMessage: (msg: string) => void;
   onImported?: () => void | Promise<void>;
   languageSlot?: ReactNode;
+  onRoutingDirtyChange?: (dirty: boolean) => void;
+  routingSaveHandleRef?: MutableRefObject<(() => Promise<boolean>) | null>;
 };
 
 const TIER_META: Array<{ id: ModelTier; label: string; hint: string }> = [
-  { id: "fast", label: "极速档", hint: "PDF 划词翻译、术语解释、轻量页码查询" },
+  { id: "fast", label: "极速档", hint: "术语解释、轻量页码查询（划词翻译默认跟随）" },
   { id: "balanced", label: "主力档", hint: "Agent 日常精读对话与工具调用" },
   { id: "reasoning", label: "强推理档", hint: "深度公式与方法拆解、跨论文综述对比" }
 ];
+
+function normalizeRoutingConfig(raw: LLMRoutingConfig): LLMRoutingConfig {
+  return {
+    ...raw,
+    translation: {
+      providerId: raw.translation?.providerId ?? "",
+      model: raw.translation?.providerId ? (raw.translation?.model ?? "") : ""
+    }
+  };
+}
 
 type DraftProvider = {
   id?: string;
@@ -65,10 +77,17 @@ function providerToDraft(p: LLMProviderProfile): DraftProvider {
   };
 }
 
-export function ProviderHubPanel({ setMessage, onImported, languageSlot }: ProviderHubPanelProps) {
+export function ProviderHubPanel({
+  setMessage,
+  onImported,
+  languageSlot,
+  onRoutingDirtyChange,
+  routingSaveHandleRef
+}: ProviderHubPanelProps) {
   const [providers, setProviders] = useState<LLMProviderProfile[]>([]);
   const [presets, setPresets] = useState<LLMProviderPreset[]>([]);
   const [routing, setRouting] = useState<LLMRoutingConfig | null>(null);
+  const [savedRoutingSnapshot, setSavedRoutingSnapshot] = useState("");
   const [editing, setEditing] = useState<DraftProvider | null>(null);
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -77,6 +96,16 @@ export function ProviderHubPanel({ setMessage, onImported, languageSlot }: Provi
   const [fetchingModelsId, setFetchingModelsId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const importRef = useRef<HTMLInputElement>(null);
+  const routingRef = useRef<LLMRoutingConfig | null>(null);
+  routingRef.current = routing;
+
+  const routingDirty = Boolean(
+    routing && savedRoutingSnapshot && JSON.stringify(normalizeRoutingConfig(routing)) !== savedRoutingSnapshot
+  );
+
+  useEffect(() => {
+    onRoutingDirtyChange?.(routingDirty);
+  }, [routingDirty, onRoutingDirtyChange]);
 
   async function loadHub() {
     setError("");
@@ -84,7 +113,9 @@ export function ProviderHubPanel({ setMessage, onImported, languageSlot }: Provi
       const res = await agentApi.listProviders();
       setProviders(res.items);
       setPresets(res.presets);
-      setRouting(res.routing);
+      const normalized = normalizeRoutingConfig(res.routing);
+      setRouting(normalized);
+      setSavedRoutingSnapshot(JSON.stringify(normalized));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -256,19 +287,39 @@ export function ProviderHubPanel({ setMessage, onImported, languageSlot }: Provi
     });
   }
 
-  async function handleSaveRouting(next: LLMRoutingConfig) {
-    setBusy(true);
-    setError("");
-    try {
-      const saved = await agentApi.saveRouting(next);
-      setRouting(saved);
-      setMessage("已保存场景路由与备用线路配置。");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }
+  const handleSaveRouting = useCallback(
+    async (next: LLMRoutingConfig, options?: { silent?: boolean }): Promise<boolean> => {
+      setBusy(true);
+      setError("");
+      try {
+        const normalizedInput = normalizeRoutingConfig(next);
+        const saved = normalizeRoutingConfig(await agentApi.saveRouting(normalizedInput));
+        setRouting(saved);
+        setSavedRoutingSnapshot(JSON.stringify(saved));
+        if (!options?.silent) {
+          setMessage("已保存场景路由、翻译模型与备用线路配置。");
+        }
+        return true;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [setMessage]
+  );
+
+  useEffect(() => {
+    if (!routingSaveHandleRef) return;
+    routingSaveHandleRef.current = async () => {
+      if (!routingRef.current) return true;
+      return handleSaveRouting(routingRef.current, { silent: true });
+    };
+    return () => {
+      routingSaveHandleRef.current = null;
+    };
+  }, [routingSaveHandleRef, handleSaveRouting]);
 
   async function handleExport() {
     try {
@@ -712,9 +763,83 @@ export function ProviderHubPanel({ setMessage, onImported, languageSlot }: Provi
             )}
           </div>
 
-          {languageSlot && <div className="provider-language-divider">{languageSlot}</div>}
+          <div className="provider-translation-section" data-tour-id="settings-translation-model">
+            <div className="provider-translation-row">
+              <div className="provider-tier-label">
+                <strong>划词翻译模型</strong>
+                <small>PDF 划词翻译与快捷译文卡片使用的模型；默认跟随极速档，也可单独指定渠道与模型。</small>
+              </div>
+              {(() => {
+                const trSlot = routing.translation ?? { providerId: "", model: "" };
+                const trModels = trSlot.providerId ? modelsForProvider(trSlot.providerId) : [];
+                const fastModelName = routing.slots.fast?.model || "";
+                const fastProviderName =
+                  providers.find((p) => p.id === routing.slots.fast?.providerId)?.name || "";
+                const followHint = fastModelName
+                  ? `跟随极速档（${fastProviderName ? `${fastProviderName} / ` : ""}${fastModelName}）`
+                  : "跟随极速档";
+                return (
+                  <>
+                    <select
+                      aria-label="划词翻译供应商"
+                      value={trSlot.providerId}
+                      onChange={(e) => {
+                        const nextPid = e.target.value;
+                        if (!nextPid) {
+                          setRouting({
+                            ...routing,
+                            translation: { providerId: "", model: "" }
+                          });
+                          return;
+                        }
+                        const nextModels = modelsForProvider(nextPid);
+                        setRouting({
+                          ...routing,
+                          translation: {
+                            providerId: nextPid,
+                            model: nextModels[0]?.id || ""
+                          }
+                        });
+                      }}
+                    >
+                      <option value="">跟随极速档（默认）</option>
+                      {providers.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                          {!p.enabled ? "（已停用）" : ""}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      aria-label="划词翻译模型"
+                      list="tier-models-translation"
+                      disabled={!trSlot.providerId}
+                      value={trSlot.providerId ? trSlot.model : ""}
+                      onChange={(e) =>
+                        setRouting({
+                          ...routing,
+                          translation: {
+                            ...trSlot,
+                            model: e.target.value
+                          }
+                        })
+                      }
+                      placeholder={trSlot.providerId ? "填写或选择模型名" : followHint}
+                    />
+                    <datalist id="tier-models-translation">
+                      {trModels.map((m) => (
+                        <option key={m.id} value={m.id} />
+                      ))}
+                    </datalist>
+                  </>
+                );
+              })()}
+            </div>
+            {languageSlot && <div className="provider-language-divider">{languageSlot}</div>}
+          </div>
 
           <div className="provider-routing-footer">
+            {routingDirty && <span className="provider-routing-dirty-note">路由与翻译模型有未保存更改</span>}
             <button type="button" className="primary-action" onClick={() => void handleSaveRouting(routing)} disabled={busy}>
               <Save size={14} />
               保存路由与回退配置

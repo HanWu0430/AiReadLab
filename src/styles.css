@@ -6658,6 +6658,91 @@ select:focus {
   padding: 0;
 }
 
+.markdown-preview hr {
+  border: 0;
+  border-top: 1px solid var(--line, #dce3e8);
+  margin: 0.9em 0;
+}
+
+.markdown-preview .markdown-table-wrap,
+.quick-translation-body .markdown-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 0.7em 0;
+  border: 1px solid var(--line, #dce3e8);
+  border-radius: 8px;
+  background: var(--surface, #ffffff);
+  white-space: normal;
+  scrollbar-width: thin;
+}
+
+.markdown-preview .markdown-table-wrap:first-child,
+.quick-translation-body .markdown-table-wrap:first-child {
+  margin-top: 0;
+}
+
+.markdown-preview .markdown-table-wrap:last-child,
+.quick-translation-body .markdown-table-wrap:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-preview table,
+.quick-translation-body table {
+  width: 100%;
+  border-collapse: collapse;
+  border-spacing: 0;
+  font-size: 0.92em;
+  line-height: 1.5;
+  text-align: left;
+}
+
+.markdown-preview th,
+.markdown-preview td,
+.quick-translation-body th,
+.quick-translation-body td {
+  padding: 7px 10px;
+  vertical-align: top;
+}
+
+.markdown-preview th,
+.quick-translation-body th {
+  background: var(--surface-soft, #f8fafb);
+  color: var(--text, #172033);
+  font-weight: 600;
+  vertical-align: bottom;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  border-bottom: 1px solid var(--line-strong, #c3cdd6);
+}
+
+.markdown-preview td,
+.quick-translation-body td {
+  overflow-wrap: break-word;
+}
+
+.markdown-preview th:not(:last-child),
+.markdown-preview td:not(:last-child),
+.quick-translation-body th:not(:last-child),
+.quick-translation-body td:not(:last-child) {
+  border-right: 1px solid var(--line, #dce3e8);
+}
+
+.markdown-preview tbody tr:not(:last-child) td,
+.quick-translation-body tbody tr:not(:last-child) td {
+  border-bottom: 1px solid var(--line, #dce3e8);
+}
+
+.markdown-preview tbody tr:nth-child(even) td,
+.quick-translation-body tbody tr:nth-child(even) td {
+  background: rgba(24, 33, 47, 0.02);
+}
+
+.markdown-preview tbody tr:hover td,
+.quick-translation-body tbody tr:hover td {
+  background: rgba(24, 33, 47, 0.035);
+}
+
 .report-preview-backdrop {
   position: fixed;
   inset: 0;
@@ -11316,6 +11401,12 @@ button > span,
   color: var(--accent-strong, #165e4c);
 }
 
+.epdf-popover-reanchored {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--muted, #64748b);
+}
+
 .epdf-popover-colors {
   display: inline-flex;
   align-items: center;
@@ -11961,6 +12052,10 @@ button > span,
 
 .agent-tool-call-item.status-error .agent-tool-call-icon {
   color: var(--danger);
+}
+
+.agent-tool-call-item.status-cancelled .agent-tool-call-icon {
+  color: var(--text-soft);
 }
 
 .agent-tool-call-body {

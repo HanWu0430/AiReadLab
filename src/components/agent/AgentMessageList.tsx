@@ -1,6 +1,7 @@
 import {
   AlertCircle,
   BookOpen,
+  Brain,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -21,6 +22,7 @@ import { AgentActionCard } from "./AgentActionCard";
 type AgentMessageListProps = {
   messages: AgentMessage[];
   statusText: string;
+  activeStreaming?: boolean;
   actionBusyId: string | null;
   onCitationClick: (citation: AgentCitation) => void;
   onConfirmAction: (proposalId: string) => void;
@@ -29,8 +31,49 @@ type AgentMessageListProps = {
   onSelectSuggestion?: (prompt: string) => void;
 };
 
-function ToolTimeline({ message }: { message: AgentMessage }) {
-  const hasRunning = message.toolCalls.some((t) => t.status === "running");
+function ThinkingBlock({
+  reasoning,
+  isThinking
+}: {
+  reasoning?: string;
+  isThinking: boolean;
+}) {
+  const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
+  const trimmed = (reasoning || "").trim();
+  if (!trimmed && !isThinking) {
+    return null;
+  }
+  const expanded = manualExpanded ?? isThinking;
+
+  return (
+    <div className={`agent-thinking-block${isThinking ? " is-thinking" : ""}`}>
+      <button
+        type="button"
+        className="agent-thinking-toggle"
+        aria-expanded={expanded}
+        onClick={() => setManualExpanded((prev) => !(prev ?? isThinking))}
+      >
+        {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        {isThinking ? <Loader2 size={12} className="spin" /> : <Brain size={12} />}
+        <span className="agent-thinking-label">
+          {isThinking ? "正在深度思考..." : "深度思考过程"}
+        </span>
+        {!isThinking && trimmed && (
+          <span className="agent-thinking-meta">{trimmed.length} 字</span>
+        )}
+      </button>
+      {expanded && trimmed && (
+        <div className="agent-thinking-body" aria-label="模型思考过程">
+          {trimmed}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ToolTimeline({ message, activeStreaming = true }: { message: AgentMessage; activeStreaming?: boolean }) {
+  const isMessageActive = activeStreaming && message.status === "streaming";
+  const hasRunning = isMessageActive && message.toolCalls.some((t) => t.status === "running");
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
   const expanded = manualExpanded ?? hasRunning;
 
@@ -55,26 +98,30 @@ function ToolTimeline({ message }: { message: AgentMessage }) {
       </button>
       {expanded && (
         <ul className="agent-tool-call-list">
-          {message.toolCalls.map((tc) => (
-            <li key={tc.callId} className={`agent-tool-call-item status-${tc.status}`}>
-              <span className="agent-tool-call-icon">
-                {tc.status === "running" ? (
-                  <Loader2 size={12} className="spin" />
-                ) : tc.status === "error" ? (
-                  <XCircle size={12} />
-                ) : (
-                  <CheckCircle2 size={12} />
+          {message.toolCalls.map((tc) => {
+            const effectiveStatus = tc.status === "running" && !isMessageActive ? "cancelled" : tc.status;
+            const summaryText = tc.resultSummary || (effectiveStatus === "cancelled" ? "已手动停止" : undefined);
+            return (
+              <li key={tc.callId} className={`agent-tool-call-item status-${effectiveStatus}`}>
+                <span className="agent-tool-call-icon">
+                  {effectiveStatus === "running" ? (
+                    <Loader2 size={12} className="spin" />
+                  ) : effectiveStatus === "error" || effectiveStatus === "cancelled" ? (
+                    <XCircle size={12} />
+                  ) : (
+                    <CheckCircle2 size={12} />
+                  )}
+                </span>
+                <span className="agent-tool-call-body">
+                  <strong>{tc.label || tc.toolName}</strong>
+                  {summaryText && <small>{summaryText}</small>}
+                </span>
+                {typeof tc.durationMs === "number" && (
+                  <span className="agent-tool-call-ms">{tc.durationMs}ms</span>
                 )}
-              </span>
-              <span className="agent-tool-call-body">
-                <strong>{tc.label || tc.toolName}</strong>
-                {tc.resultSummary && <small>{tc.resultSummary}</small>}
-              </span>
-              {typeof tc.durationMs === "number" && (
-                <span className="agent-tool-call-ms">{tc.durationMs}ms</span>
-              )}
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>
@@ -110,6 +157,7 @@ function CopyMessageButton({ content }: { content: string }) {
 export function AgentMessageList({
   messages,
   statusText,
+  activeStreaming = true,
   actionBusyId,
   onCitationClick,
   onConfirmAction,
@@ -121,11 +169,20 @@ export function AgentMessageList({
     <div className="agent-message-list" role="log" aria-live="polite">
       {messages.map((msg) => {
         const isUser = msg.role === "user";
-        const isStreaming = msg.status === "streaming";
+        const isStreaming = activeStreaming && msg.status === "streaming";
+        const isCancelled = msg.status === "cancelled" || (!activeStreaming && !isUser && msg.status === "streaming");
+        const hasRunningTool = isStreaming && msg.toolCalls.some((t) => t.status === "running");
+        const isThinkingPhase = Boolean(
+          !isUser &&
+          isStreaming &&
+          !msg.content &&
+          !hasRunningTool &&
+          (msg.reasoning || "").trim().length > 0
+        );
         return (
           <article
             key={String(msg.id)}
-            className={`agent-message ${isUser ? "role-user" : "role-assistant"} status-${msg.status}`}
+            className={`agent-message ${isUser ? "role-user" : "role-assistant"} status-${isCancelled ? "cancelled" : msg.status}`}
           >
             {!isUser && (msg.activeSkillId || msg.model) && (
               <div className="agent-message-meta">
@@ -150,9 +207,10 @@ export function AgentMessageList({
               </div>
             )}
 
-            {!isUser && <ToolTimeline message={msg} />}
+            {!isUser && <ThinkingBlock reasoning={msg.reasoning} isThinking={isThinkingPhase} />}
+            {!isUser && <ToolTimeline message={msg} activeStreaming={activeStreaming} />}
 
-            {isStreaming && !msg.content && (
+            {isStreaming && !msg.content && !isThinkingPhase && (
               <div className="agent-streaming-status">
                 <Loader2 size={14} className="spin" />
                 <span>{statusText || "正在思考并调用工具..."}</span>
@@ -199,7 +257,7 @@ export function AgentMessageList({
               </div>
             )}
 
-            {msg.status === "cancelled" && (
+            {isCancelled && (
               <div className="agent-status-note">已手动停止本次生成。</div>
             )}
 

@@ -60,6 +60,7 @@ export type LocalAnnotationPosition = {
   pageWidth: number;
   pageHeight: number;
   rects: LocalHighlightRect[];
+  fileHash?: string | null;
 };
 
 export type DOMRectLike = {
@@ -209,9 +210,13 @@ export type ReportQuality = {
 };
 
 // Markdown 渲染
+export type MarkdownTableAlignment = "left" | "center" | "right" | null;
+
 export type MarkdownBlock =
   | { type: "heading"; level: number; text: string }
   | { type: "paragraph"; text: string }
   | { type: "list" | "ordered-list" | "quote"; items: string[] }
   | { type: "code"; text: string }
-  | { type: "math"; text: string };
+  | { type: "math"; text: string }
+  | { type: "table"; headers: string[]; alignments: MarkdownTableAlignment[]; rows: string[][] }
+  | { type: "hr" };

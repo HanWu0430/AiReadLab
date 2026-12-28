@@ -34,7 +34,7 @@ import type {
   SelectableModelsCatalog
 } from "../../types";
 import { AgentEmptyState, buildStarterTasks } from "./AgentEmptyState";
-import { AgentModelPicker } from "./AgentComposerControls";
+import { AgentModelPicker, AgentThinkingToggle } from "./AgentComposerControls";
 import { AgentMessageList } from "./AgentMessageList";
 import { SkillManagerDialog } from "./SkillManagerDialog";
 import type {
@@ -81,6 +81,25 @@ function matchesScope(session: AgentSession, scope: ActiveWorkspaceScope): boole
   return true;
 }
 
+function markMessageCancelled(msg: AgentMessage): AgentMessage {
+  return {
+    ...msg,
+    status: "cancelled",
+    error: null,
+    toolCalls: msg.toolCalls.map((tc) =>
+      tc.status === "running"
+        ? { ...tc, status: "cancelled", resultSummary: tc.resultSummary || "已手动停止" }
+        : tc
+    )
+  };
+}
+
+function healStaleStreamingMessages(items: AgentMessage[]): AgentMessage[] {
+  return items.map((m) =>
+    m.role === "assistant" && m.status === "streaming" ? markMessageCancelled(m) : m
+  );
+}
+
 export function AgentDrawer({
   open,
   docked,
@@ -115,6 +134,13 @@ export function AgentDrawer({
   const [agentSettings, setAgentSettings] = useState<AgentSettings | null>(null);
   const [modelsCatalog, setModelsCatalog] = useState<SelectableModelsCatalog | null>(null);
   const [modelSelection, setModelSelection] = useState<string>("auto");
+  const [thinkingEnabled, setThinkingEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("aireadlab.agent.thinkingEnabled") === "true";
+    } catch {
+      return false;
+    }
+  });
   const [input, setInput] = useState("");
   const [selectedSkillId, setSelectedSkillId] = useState<string | null>(null);
   const [attachPage, setAttachPage] = useState(true);
@@ -127,6 +153,7 @@ export function AgentDrawer({
   const [skillManagerOpen, setSkillManagerOpen] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  const activeTurnSessionIdRef = useRef<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const handledAskIdRef = useRef<number | null>(null);
@@ -305,7 +332,7 @@ export function AgentDrawer({
       const res = await agentApi.getSessionMessages(sessionId);
       if (requestId !== sessionRequestRef.current) return;
       setActiveSessionId(sessionId);
-      setMessages(res.messages);
+      setMessages(healStaleStreamingMessages(res.messages));
       setModelSelection(res.session.modelOverride || "auto");
       setSelectedSkillId(null);
       followBottomRef.current = true;
@@ -405,6 +432,24 @@ export function AgentDrawer({
       }
     }
   }
+
+  function handleToggleThinking() {
+    setThinkingEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("aireadlab.agent.thinkingEnabled", String(next));
+      } catch {
+        // Ignore storage failures in restricted contexts
+      }
+      return next;
+    });
+  }
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   // Lazy load when drawer opens
   useEffect(() => {
@@ -553,6 +598,7 @@ export function AgentDrawer({
 
     const controller = new AbortController();
     abortRef.current = controller;
+    activeTurnSessionIdRef.current = sessionId;
 
     const updateAssistant = (updater: (msg: AgentMessage) => AgentMessage) => {
       setMessages((prev) =>
@@ -567,9 +613,13 @@ export function AgentDrawer({
           input: text,
           skillId: useSkillId,
           modelSelection,
+          thinkingMode: thinkingEnabled ? "on" : "off",
           ephemeralContext: epCtx
         },
         (evt) => {
+          if (controller.signal.aborted) {
+            return;
+          }
           if (evt.event === "turn_start") {
             updateAssistant((m) => ({ ...m, turnId: evt.data.turnId }));
           } else if (evt.event === "model_selected") {
@@ -674,6 +724,11 @@ export function AgentDrawer({
               ...m,
               suggestions: evt.data.items
             }));
+          } else if (evt.event === "reasoning_delta") {
+            updateAssistant((m) => ({
+              ...m,
+              reasoning: (m.reasoning || "") + evt.data.text
+            }));
           } else if (evt.event === "delta") {
             updateAssistant((m) => ({
               ...m,
@@ -696,19 +751,72 @@ export function AgentDrawer({
         },
         controller.signal
       );
+      if (controller.signal.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
       // Reload canonical session list & messages from SQLite so IDs & auto-titles stay synced
       const [sessRes, msgRes] = await Promise.all([
         agentApi.listSessions({ limit: 80 }),
         agentApi.getSessionMessages(sessionId)
       ]);
       setSessions(sessRes.items);
-      setMessages(msgRes.messages);
+      setMessages((prev) => {
+        const synced = healStaleStreamingMessages(msgRes.messages);
+        const syncedIds = new Set(synced.map((m) => m.id));
+        const lastPrev = prev[prev.length - 1];
+        if (lastPrev && lastPrev.role === "assistant" && lastPrev.status === "error" && lastPrev.error) {
+          if (!syncedIds.has(lastPrev.id)) {
+            const prevUser = prev[prev.length - 2];
+            const extra =
+              prevUser && prevUser.role === "user" && !syncedIds.has(prevUser.id)
+                ? [prevUser, lastPrev]
+                : [lastPrev];
+            return [...synced, ...extra];
+          }
+          return synced.map((m) =>
+            m.id === lastPrev.id && (m.status !== "error" || !m.error)
+              ? { ...m, status: "error", error: m.error || lastPrev.error }
+              : m
+          );
+        }
+        return synced;
+      });
     } catch (error) {
-      const cancelled = controller.signal.aborted;
-      const errMsg = error instanceof Error ? error.message : String(error);
-      updateAssistant((m) => ({ ...m, status: cancelled ? "cancelled" : "error", error: cancelled ? null : errMsg }));
+      const cancelled =
+        controller.signal.aborted ||
+        (error instanceof DOMException && error.name === "AbortError");
+      if (cancelled) {
+        updateAssistant(markMessageCancelled);
+        try {
+          await Promise.race([
+            agentApi.cancelSessionTurn?.(sessionId) ?? Promise.resolve(null),
+            new Promise((resolve) => window.setTimeout(resolve, 800))
+          ]);
+          const [sessRes, msgRes] = await Promise.all([
+            agentApi.listSessions({ limit: 80 }),
+            agentApi.getSessionMessages(sessionId)
+          ]);
+          setSessions(sessRes.items);
+          setMessages(healStaleStreamingMessages(msgRes.messages));
+        } catch {
+          // Keep optimistic cancelled message when backend sync fails after stop
+        }
+      } else {
+        const errMsg = error instanceof Error ? error.message : String(error);
+        updateAssistant((m) => ({
+          ...m,
+          status: "error",
+          error: errMsg,
+          toolCalls: m.toolCalls.map((tc) =>
+            tc.status === "running"
+              ? { ...tc, status: "error", resultSummary: tc.resultSummary || "执行中断" }
+              : tc
+          )
+        }));
+      }
     } finally {
       abortRef.current = null;
+      activeTurnSessionIdRef.current = null;
       sendLockRef.current = false;
       setStreaming(false);
       setStatusText("");
@@ -716,7 +824,20 @@ export function AgentDrawer({
   }
 
   function handleStop() {
-    abortRef.current?.abort();
+    const controller = abortRef.current;
+    if (!controller) {
+      return;
+    }
+    controller.abort();
+    const sid = activeTurnSessionIdRef.current ?? activeSessionId;
+    setMessages((prev) =>
+      prev.map((m) => (m.role === "assistant" && m.status === "streaming" ? markMessageCancelled(m) : m))
+    );
+    setStreaming(false);
+    setStatusText("");
+    if (sid) {
+      void agentApi.cancelSessionTurn?.(sid)?.catch(() => {});
+    }
   }
 
   async function handleConfirmAction(proposalId: string) {
@@ -1048,6 +1169,7 @@ export function AgentDrawer({
             <AgentMessageList
               messages={messages}
               statusText={statusText}
+              activeStreaming={streaming}
               actionBusyId={actionBusyId}
               onCitationClick={onCitationClick}
               onConfirmAction={(id) => void handleConfirmAction(id)}
@@ -1162,12 +1284,19 @@ export function AgentDrawer({
               />
             </div>
             <div className="agent-composer-bottom">
-              <AgentModelPicker
-                value={modelSelection}
-                catalog={modelsCatalog}
-                disabled={busy}
-                onChange={(next) => void handleModelSelectionChange(next)}
-              />
+              <div className="agent-composer-tools">
+                <AgentModelPicker
+                  value={modelSelection}
+                  catalog={modelsCatalog}
+                  disabled={busy}
+                  onChange={(next) => void handleModelSelectionChange(next)}
+                />
+                <AgentThinkingToggle
+                  enabled={thinkingEnabled}
+                  disabled={busy}
+                  onToggle={handleToggleThinking}
+                />
+              </div>
               {streaming ? (
                 <button
                   type="button"

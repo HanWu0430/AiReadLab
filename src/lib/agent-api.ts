@@ -13,6 +13,7 @@ import type {
   AgentSkillListResult,
   AgentSkillValidationResult,
   AgentSseEvent,
+  AgentThinkingMode,
   AgentToolMode,
   LLMProviderListResult,
   LLMProviderProfile,
@@ -69,7 +70,10 @@ async function consumeSseStream<TEvent>(
     });
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") {
-      return;
+      throw error;
+    }
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
     }
     throw new Error(
       `无法连接本地后端（${API_BASE}）。原始错误：${error instanceof Error ? error.message : String(error)}`
@@ -90,6 +94,16 @@ async function consumeSseStream<TEvent>(
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  if (signal) {
+    if (signal.aborted) {
+      onAbort();
+      throw new DOMException("Aborted", "AbortError");
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
 
   const dispatchBlock = (block: string) => {
     const lines = block.split(/\r?\n/);
@@ -115,7 +129,13 @@ async function consumeSseStream<TEvent>(
 
   try {
     for (;;) {
+      if (signal?.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
       const { done, value } = await reader.read();
+      if (signal?.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
       if (done) {
         break;
       }
@@ -133,9 +153,17 @@ async function consumeSseStream<TEvent>(
     }
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") {
-      return;
+      throw error;
     }
-    throw error;
+    if (signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `流式响应连接中断（${API_BASE}）。若模型正在思考或后端刚刚重启，请重试。原始错误：${rawMsg || "network error"}`
+    );
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -184,6 +212,7 @@ export type SaveRoutingPayload = {
   defaultTier?: ModelTier;
   autoRoutingEnabled?: boolean;
   slots?: Partial<Record<ModelTier, { providerId: string; model: string }>>;
+  translation?: { providerId: string; model: string };
   fallbacks?: Array<{ providerId: string; model: string }>;
 };
 
@@ -250,6 +279,7 @@ export const agentApi = {
       skillId?: string | null;
       approvalMode?: AgentSessionApprovalMode | null;
       modelSelection?: string | null;
+      thinkingMode?: AgentThinkingMode;
       ephemeralContext?: AgentEphemeralContext;
     },
     onEvent: (event: AgentSseEvent) => void,
@@ -260,6 +290,12 @@ export const agentApi = {
       payload,
       onEvent,
       signal
+    ),
+
+  cancelSessionTurn: (sessionId: string) =>
+    agentRequest<{ cancelled: boolean; sessionId: string; cancelledTurns: number }>(
+      `/agent/sessions/${encodeURIComponent(sessionId)}/cancel`,
+      { method: "POST" }
     ),
 
   confirmAction: (proposalId: string) =>

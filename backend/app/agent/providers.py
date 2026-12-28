@@ -454,6 +454,10 @@ def delete_provider(conn: sqlite3.Connection, provider_id: str) -> dict[str, Any
         if slot.get("providerId") == provider_id:
             routing["slots"][tier] = {"providerId": "", "model": ""}
             changed = True
+    tr_slot = routing.get("translation") or {}
+    if tr_slot.get("providerId") == provider_id:
+        routing["translation"] = {"providerId": "", "model": ""}
+        changed = True
     next_fallbacks = [fb for fb in routing["fallbacks"] if fb.get("providerId") != provider_id]
     if len(next_fallbacks) != len(routing["fallbacks"]):
         routing["fallbacks"] = next_fallbacks
@@ -481,6 +485,11 @@ def get_routing_config(conn: sqlite3.Connection) -> dict[str, Any]:
         model = str(entry.get("model") or "").strip() or fallback_model
         slots[tier] = {"providerId": pid, "model": model}
 
+    raw_translation = saved_dict.get("translation") if isinstance(saved_dict.get("translation"), dict) else {}
+    tr_pid = str(raw_translation.get("providerId") or "").strip()
+    tr_model = str(raw_translation.get("model") or "").strip() if tr_pid else ""
+    translation = {"providerId": tr_pid, "model": tr_model}
+
     raw_fallbacks = saved_dict.get("fallbacks") if isinstance(saved_dict.get("fallbacks"), list) else []
     fallbacks: list[dict[str, str]] = []
     for item in raw_fallbacks:
@@ -499,6 +508,7 @@ def get_routing_config(conn: sqlite3.Connection) -> dict[str, Any]:
         "defaultTier": default_tier,
         "autoRoutingEnabled": bool(saved_dict.get("autoRoutingEnabled", True)),
         "slots": slots,
+        "translation": translation,
         "fallbacks": fallbacks,
     }
 
@@ -509,6 +519,7 @@ def save_routing_config(conn: sqlite3.Connection, payload: dict[str, Any]) -> di
         "defaultTier": current["defaultTier"],
         "autoRoutingEnabled": current["autoRoutingEnabled"],
         "slots": dict(current["slots"]),
+        "translation": dict(current.get("translation") or {"providerId": "", "model": ""}),
         "fallbacks": list(current["fallbacks"]),
     }
     if payload.get("defaultTier") in VALID_TIERS:
@@ -523,6 +534,11 @@ def save_routing_config(conn: sqlite3.Connection, payload: dict[str, Any]) -> di
                     "providerId": str(entry.get("providerId") or "").strip(),
                     "model": str(entry.get("model") or "").strip(),
                 }
+    if isinstance(payload.get("translation"), dict):
+        tr_entry = payload["translation"]
+        tr_pid = str(tr_entry.get("providerId") or "").strip()
+        tr_model = str(tr_entry.get("model") or "").strip() if tr_pid else ""
+        next_cfg["translation"] = {"providerId": tr_pid, "model": tr_model}
     if isinstance(payload.get("fallbacks"), list):
         cleaned = []
         for item in payload["fallbacks"]:
@@ -703,15 +719,33 @@ def resolve_model_candidates(
     return candidates
 
 
-def resolve_translate_llm_settings(conn: sqlite3.Connection) -> dict[str, Any]:
-    """Use the `fast` slot for instant selection translation when providers are configured."""
+def resolve_translate_llm_candidates(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Resolve ordered LLM settings candidates for selection translation: explicit translation slot -> `fast` slot -> fallbacks."""
     count = int(conn.execute("SELECT COUNT(*) AS cnt FROM llm_providers").fetchone()["cnt"] or 0)
     if count == 0:
-        return load_settings_with_secrets(conn, "llm", DEFAULT_LLM_SETTINGS)
+        return [load_settings_with_secrets(conn, "llm", DEFAULT_LLM_SETTINGS)]
+
+    routing = get_routing_config(conn)
+    tr_slot = routing.get("translation") if isinstance(routing.get("translation"), dict) else {}
+    tr_pid = str(tr_slot.get("providerId") or "").strip()
+    tr_model = str(tr_slot.get("model") or "").strip()
+
+    if tr_pid:
+        row = conn.execute("SELECT enabled FROM llm_providers WHERE id = ?", (tr_pid,)).fetchone()
+        if row and bool(row["enabled"]):
+            candidates = resolve_model_candidates(conn, selection=f"provider:{tr_pid}:{tr_model}")
+            if candidates:
+                return [c.llm_settings for c in candidates]
+
     candidates = resolve_model_candidates(conn, selection="tier:fast")
     if candidates:
-        return candidates[0].llm_settings
-    return load_settings_with_secrets(conn, "llm", DEFAULT_LLM_SETTINGS)
+        return [c.llm_settings for c in candidates]
+    return [load_settings_with_secrets(conn, "llm", DEFAULT_LLM_SETTINGS)]
+
+
+def resolve_translate_llm_settings(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Use the explicit translation slot when configured, otherwise fall back to `fast` slot."""
+    return resolve_translate_llm_candidates(conn)[0]
 
 
 def build_selectable_models_catalog(conn: sqlite3.Connection) -> dict[str, Any]:

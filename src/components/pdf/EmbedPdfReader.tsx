@@ -42,6 +42,7 @@ import {
   useSelectionEvent
 } from "@embedpdf/react/selection";
 import { SearchLayer, searchPlugin, useSearch, useSearchHits, useSearchState } from "@embedpdf/react/search";
+import type { SearchHit } from "@embedpdf/plugin-search";
 import { LinkLayer, linkPlugin, useLink } from "@embedpdf/react/link";
 import { outlinePlugin, useOutline, useOutlineState } from "@embedpdf/react/outline";
 import {
@@ -74,6 +75,9 @@ import type {
 import { colorWithAlpha, openExternalUrl } from "../../lib/utils";
 import { getSharedEmbedPdfEngine } from "./embedpdf-engine";
 import {
+  applyAnnotationPositionResolutions,
+  attachStageShiftWheelPan,
+  buildAnnotationVerificationQueries,
   buildEmbedOutlineItems,
   buildNormalizedPositionFromPageRects,
   buildSavedPageHighlightSegments,
@@ -81,14 +85,26 @@ import {
   fromEmbedPdfZoomMode,
   hitTestAnnotationAtNormalizedPoint,
   mapSearchHitsToMatches,
+  parseSavedAnnotationPosition,
+  resolveAnnotationFromSearchHits,
+  resolveInitialAnnotationPosition,
   toEmbedPdfFlow,
   toEmbedPdfRotation,
   toEmbedPdfZoomSpec,
+  type AnnotationPositionResolution,
   type EmbedOutlineEntry
 } from "./embedpdf-helpers";
 import { PdfStatusPlaceholder } from "./PdfPlaceholders";
 
 type AnnotationItem = NonNullable<Paper["annotations"]>[number];
+
+function annotationVerificationCacheKey(annotation: AnnotationItem, fileHash?: string | null): string {
+  const pos = parseSavedAnnotationPosition(annotation.position);
+  const posSig = pos
+    ? `${pos.pageNumber}:${pos.geometry ?? ""}:${pos.fileHash ?? ""}:${pos.rects.length}:${pos.rects[0]?.x ?? ""},${pos.rects[0]?.y ?? ""}`
+    : "none";
+  return `${annotation.id}|${fileHash?.trim() ?? ""}|${posSig}|${annotation.text.trim()}`;
+}
 
 export type JumpHistoryEntry = {
   pageNumber: number;
@@ -203,6 +219,7 @@ export function EmbedPdfBridgeSync({
 export type EmbedPdfSessionProps = {
   fileId?: number;
   fileName?: string;
+  fileHash?: string | null;
   fileUrl: string | null;
   renderKey: number;
   initialPage: number;
@@ -305,6 +322,7 @@ export function EmbedPdfSessionProvider(props: EmbedPdfSessionProps) {
 function EmbedPdfViewerMount(props: Omit<EmbedPdfSessionProps, "fileUrl"> & { fileUrl: string }) {
   const {
     fileId,
+    fileHash,
     fileUrl,
     initialPage,
     scale,
@@ -583,6 +601,7 @@ function EmbedPdfViewerMount(props: Omit<EmbedPdfSessionProps, "fileUrl"> & { fi
       >
         <EmbedPdfController
           internal={runtimeInternal}
+          fileHash={fileHash}
           initialPage={initialPage}
           pageLayout={pageLayout}
           spreadMode={spreadMode}
@@ -604,6 +623,7 @@ function EmbedPdfViewerMount(props: Omit<EmbedPdfSessionProps, "fileUrl"> & { fi
 
 function EmbedPdfController({
   internal,
+  fileHash,
   initialPage,
   pageLayout,
   spreadMode,
@@ -616,6 +636,7 @@ function EmbedPdfController({
   onLoadError
 }: {
   internal: RuntimeBridgeInternal;
+  fileHash?: string | null;
   initialPage: number;
   pageLayout: PdfPageLayout;
   spreadMode: PdfSpreadMode;
@@ -654,6 +675,7 @@ function EmbedPdfController({
   const initialPageAppliedRef = useRef(false);
   const ready = doc.status === "ready" && pageList.length > 0;
   const callbacksRef = useRef({
+    fileHash,
     onPageChange,
     onTotalPagesChange,
     onZoomStateChange,
@@ -661,6 +683,7 @@ function EmbedPdfController({
     onLoadError
   });
   callbacksRef.current = {
+    fileHash,
     onPageChange,
     onTotalPagesChange,
     onZoomStateChange,
@@ -759,7 +782,13 @@ function EmbedPdfController({
           const pageNumber = pageInfo ? pageInfo.index + 1 : stage.getCurrentPageIndex() + 1;
           const position =
             pageInfo && rects.length > 0
-              ? buildNormalizedPositionFromPageRects(rects, pageNumber, pageInfo.size, "pdfium-text")
+              ? buildNormalizedPositionFromPageRects(
+                  rects,
+                  pageNumber,
+                  pageInfo.size,
+                  "pdfium-text",
+                  callbacksRef.current.fileHash
+                )
               : null;
           callbacksRef.current.onSelectionCaptured(text, position, pageNumber);
         } catch {
@@ -962,10 +991,13 @@ function LazyThumbnailItem({
 export type EmbedPdfStageProps = {
   fileUrl: string | null;
   fileName?: string;
+  fileHash?: string | null;
+  hasExtractableText?: boolean;
   isRemote: boolean;
   remoteDownloading?: boolean;
   readerTheme: PdfReaderTheme;
   annotations: AnnotationItem[];
+  onAnnotationAlignmentsChange?: (alignments: Record<number, AnnotationPositionResolution>) => void;
   working: boolean;
   translationWorking: boolean;
   annotationWorking: boolean;
@@ -1127,10 +1159,13 @@ function EmbedPdfActiveStage(props: Omit<EmbedPdfStageProps, "fileUrl"> & { file
 
 function EmbedPdfStageInner({
   fileName,
+  fileHash,
+  hasExtractableText,
   readerTheme,
   annotations,
   translationWorking,
   annotationWorking,
+  onAnnotationAlignmentsChange,
   onTranslateSelection,
   onSaveSelectionAnnotation,
   onTranslateAndSave,
@@ -1150,7 +1185,9 @@ function EmbedPdfStageInner({
   jumpBackPage: number | null;
   onJumpBack: () => void;
 }) {
+  const doc = useDocument();
   const stage = useStage();
+  const stageState = useStageState();
   const selection = useSelection();
   const search = useSearch();
   const linkCap = useLink();
@@ -1168,6 +1205,167 @@ function EmbedPdfStageInner({
     left: number;
     top: number;
   } | null>(null);
+
+  const [verifiedMap, setVerifiedMap] = useState<Record<string, AnnotationPositionResolution>>({});
+  const verifiedMapRef = useRef<Record<string, AnnotationPositionResolution>>({});
+  verifiedMapRef.current = verifiedMap;
+  const currentPageIndexRef = useRef(stageState.currentPageIndex);
+  currentPageIndexRef.current = stageState.currentPageIndex;
+  const onAlignmentsChangeRef = useRef(onAnnotationAlignmentsChange);
+  onAlignmentsChangeRef.current = onAnnotationAlignmentsChange;
+
+  const documentReady = doc.status === "ready" && pageList.length > 0;
+  const searchSupported = documentReady && typeof search.canSearch === "function" && search.canSearch();
+
+  const initialResolutions = useMemo(() => {
+    const map: Record<number, AnnotationPositionResolution> = {};
+    for (const annotation of annotations) {
+      map[annotation.id] = resolveInitialAnnotationPosition(annotation, {
+        activeFileHash: fileHash,
+        searchSupported: !documentReady || searchSupported
+      });
+    }
+    return map;
+  }, [annotations, documentReady, fileHash, searchSupported]);
+
+  const alignmentMap = useMemo(() => {
+    const next: Record<number, AnnotationPositionResolution> = {};
+    for (const annotation of annotations) {
+      const initial = initialResolutions[annotation.id];
+      if (!initial) {
+        continue;
+      }
+      if (initial.status !== "pending") {
+        next[annotation.id] = initial;
+        continue;
+      }
+      const cacheKey = annotationVerificationCacheKey(annotation, fileHash);
+      next[annotation.id] = verifiedMap[cacheKey] ?? initial;
+    }
+    return next;
+  }, [annotations, fileHash, initialResolutions, verifiedMap]);
+
+  const resolvedAnnotations = useMemo(
+    () => applyAnnotationPositionResolutions(annotations, alignmentMap),
+    [annotations, alignmentMap]
+  );
+
+  useEffect(() => {
+    onAlignmentsChangeRef.current?.(alignmentMap);
+  }, [alignmentMap]);
+
+  useEffect(() => {
+    if (!documentReady || !searchSupported) {
+      return;
+    }
+    const visiblePage = currentPageIndexRef.current + 1;
+    const pendingItems = annotations
+      .filter((annotation) => {
+        const initial = initialResolutions[annotation.id];
+        if (!initial || initial.status !== "pending") {
+          return false;
+        }
+        const cacheKey = annotationVerificationCacheKey(annotation, fileHash);
+        return !(cacheKey in verifiedMapRef.current);
+      })
+      .sort((a, b) => {
+        const aPage = parseSavedAnnotationPosition(a.position)?.pageNumber ?? a.page_number ?? 9999;
+        const bPage = parseSavedAnnotationPosition(b.position)?.pageNumber ?? b.page_number ?? 9999;
+        const aVis = aPage === visiblePage ? 0 : 1;
+        const bVis = bPage === visiblePage ? 0 : 1;
+        if (aVis !== bVis) {
+          return aVis - bVis;
+        }
+        return aPage - bPage;
+      });
+
+    if (pendingItems.length === 0) {
+      return;
+    }
+
+    const controller = new AbortController();
+    let cancelled = false;
+
+    void (async () => {
+      let pendingBatch: Record<string, AnnotationPositionResolution> = {};
+      const flushBatch = () => {
+        if (Object.keys(pendingBatch).length === 0) {
+          return;
+        }
+        const batch = pendingBatch;
+        pendingBatch = {};
+        setVerifiedMap((prev) => ({ ...prev, ...batch }));
+      };
+
+      for (const annotation of pendingItems) {
+        if (cancelled || controller.signal.aborted) {
+          return;
+        }
+        const cacheKey = annotationVerificationCacheKey(annotation, fileHash);
+        const queries = buildAnnotationVerificationQueries(annotation.text);
+        let hits: readonly SearchHit[] = [];
+        let searchFailed = false;
+
+        for (const queryText of queries) {
+          try {
+            const result = await search.findAll(
+              { text: queryText, ignoreWhitespace: true },
+              { snippets: false, signal: controller.signal }
+            );
+            if (cancelled || controller.signal.aborted) {
+              return;
+            }
+            if (result.length > 0) {
+              hits = result;
+              break;
+            }
+          } catch {
+            if (cancelled || controller.signal.aborted) {
+              return;
+            }
+            searchFailed = true;
+          }
+        }
+
+        const resolved: AnnotationPositionResolution = searchFailed && hits.length === 0
+          ? {
+              annotationId: annotation.id,
+              status: "verified",
+              pageNumber: parseSavedAnnotationPosition(annotation.position)?.pageNumber ?? annotation.page_number ?? null,
+              position: parseSavedAnnotationPosition(annotation.position)
+            }
+          : resolveAnnotationFromSearchHits(annotation, hits, pageList, {
+              activeFileHash: fileHash,
+              hasExtractableText,
+              searchSupported
+            });
+
+        pendingBatch[cacheKey] = resolved;
+        const storedPage = parseSavedAnnotationPosition(annotation.position)?.pageNumber ?? annotation.page_number;
+        if (storedPage === visiblePage || Object.keys(pendingBatch).length >= 5) {
+          flushBatch();
+        }
+      }
+
+      if (!cancelled && !controller.signal.aborted) {
+        flushBatch();
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [
+    annotations,
+    documentReady,
+    fileHash,
+    hasExtractableText,
+    initialResolutions,
+    pageList,
+    search,
+    searchSupported
+  ]);
 
   const [hoveredLinkPreview, setHoveredLinkPreview] = useState<{
     pageIndex: number;
@@ -1192,18 +1390,34 @@ function EmbedPdfStageInner({
     };
   }, []);
 
-  // Dismiss annotation popover if annotations change and deleted
+  // Handle Shift+wheel horizontal panning in capture phase before EmbedPDF swaps macOS deltaX back to Y.
+  useEffect(() => {
+    const host = stageHostRef.current;
+    if (!host) {
+      return;
+    }
+    return attachStageShiftWheelPan(host, stage);
+  }, [stage]);
+
+  // Dismiss annotation popover if annotations change and deleted or turn stale
   useEffect(() => {
     if (!inspected) {
       return;
     }
-    const fresh = annotations.find((item) => item.id === inspected.annotation.id);
+    const fresh = resolvedAnnotations.find((item) => item.id === inspected.annotation.id);
     if (!fresh) {
       setInspected(null);
-    } else if (fresh !== inspected.annotation) {
+      return;
+    }
+    const status = alignmentMap[fresh.id]?.status;
+    if (status === "stale") {
+      setInspected(null);
+      return;
+    }
+    if (fresh !== inspected.annotation) {
       setInspected((prev) => (prev ? { ...prev, annotation: fresh } : null));
     }
-  }, [annotations, inspected]);
+  }, [alignmentMap, inspected, resolvedAnnotations]);
 
   const handleStagePointerDownCapture = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) {
@@ -1251,7 +1465,7 @@ function EmbedPdfStageInner({
     }
     const nx = hit.point.x / pageInfo.size.width;
     const ny = hit.point.y / pageInfo.size.height;
-    const matched = hitTestAnnotationAtNormalizedPoint(annotations, pageInfo.index + 1, nx, ny);
+    const matched = hitTestAnnotationAtNormalizedPoint(resolvedAnnotations, pageInfo.index + 1, nx, ny);
     if (!matched) {
       setInspected(null);
       return;
@@ -1280,10 +1494,10 @@ function EmbedPdfStageInner({
     const pageNumber = pageInfo ? pageInfo.index + 1 : stage.getCurrentPageIndex() + 1;
     const position =
       pageInfo && rects.length > 0
-        ? buildNormalizedPositionFromPageRects(rects, pageNumber, pageInfo.size, "pdfium-text")
+        ? buildNormalizedPositionFromPageRects(rects, pageNumber, pageInfo.size, "pdfium-text", fileHash)
         : null;
     return { text, position, pageNumber };
-  }, [pageList, selection, stage]);
+  }, [fileHash, pageList, selection, stage]);
 
   const scheduleLinkPreview = useCallback(
     (destPageIndex: number, anchorElement: HTMLElement, fallbackPoint: { x: number; y: number }) => {
@@ -1488,7 +1702,8 @@ function EmbedPdfStageInner({
                         [snapshot.rect],
                         pageNumber,
                         pageInfo.size,
-                        "area"
+                        "area",
+                        fileHash
                       );
                       const ok = await onSaveSelectionAnnotation({
                         text: `[区域框选 · 第 ${pageNumber} 页]`,
@@ -1524,7 +1739,7 @@ function EmbedPdfStageInner({
             </div>
             <SavedPageHighlights
               page={page}
-              annotations={annotations}
+              annotations={resolvedAnnotations}
               readerTheme={readerTheme}
               inspectedId={inspected?.annotation.id ?? null}
             />
@@ -1622,6 +1837,9 @@ function EmbedPdfStageInner({
             <span className="epdf-popover-badge">
               <Highlighter size={13} />
               第 {inspected.pageNumber} 页批注
+              {alignmentMap[inspected.annotation.id]?.status === "reanchored" && (
+                <small className="epdf-popover-reanchored"> · 已重定位</small>
+              )}
             </span>
             <div className="epdf-popover-colors">
               {ANNOTATION_COLORS.map((color) => (

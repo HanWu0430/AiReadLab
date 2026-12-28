@@ -16,6 +16,7 @@ const mockAgentApi = vi.hoisted(() => ({
   deleteSession: vi.fn(),
   getSessionMessages: vi.fn(),
   streamTurn: vi.fn(),
+  cancelSessionTurn: vi.fn(),
   confirmAction: vi.fn(),
   rejectAction: vi.fn(),
   listSelectableModels: vi.fn(),
@@ -477,5 +478,47 @@ describe("AiLiteratureSearchView", () => {
       })
     );
     expect(setMessage).toHaveBeenCalledWith(expect.stringContaining("并下载 PDF"));
+  });
+
+  it("stops an active literature search stream without leaving spinner or error", async () => {
+    const user = userEvent.setup();
+    mockAgentApi.cancelSessionTurn.mockResolvedValue({ cancelled: true, sessionId: globalSession.id, cancelledTurns: 1 });
+    mockAgentApi.streamTurn.mockImplementation(
+      async (_sid, _payload, onEvent: (evt: unknown) => void, signal?: AbortSignal) => {
+        onEvent({
+          event: "turn_start",
+          data: { sessionId: globalSession.id, turnId: "t-pt-stop", userMessageId: 1, assistantMessageId: 2, approvalMode: "confirm" }
+        });
+        await new Promise<void>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+        });
+      }
+    );
+    mockAgentApi.getSessionMessages
+      .mockResolvedValueOnce({ session: globalSession, messages: [] })
+      .mockResolvedValueOnce({
+        session: { ...globalSession, messageCount: 2 },
+        messages: [
+          { id: 1, sessionId: globalSession.id, turnId: "t-pt-stop", role: "user", content: "检索论文", citations: [], status: "completed", toolCalls: [], actions: [], createdAt: "2026-12-03T00:00:00Z" },
+          { id: 2, sessionId: globalSession.id, turnId: "t-pt-stop", role: "assistant", content: "", citations: [], status: "streaming", toolCalls: [], actions: [], createdAt: "2026-12-03T00:00:00Z" }
+        ]
+      });
+
+    render(
+      <AiLiteratureSearchView
+        onLibraryChanged={vi.fn().mockResolvedValue(undefined)}
+        onOpenPaper={vi.fn().mockResolvedValue(undefined)}
+        setMessage={vi.fn()}
+      />
+    );
+
+    const input = await screen.findByPlaceholderText(/描述想找的研究方向/);
+    await user.type(input, "检索论文{Enter}");
+
+    await user.click(await screen.findByRole("button", { name: "停止生成" }));
+
+    expect(await screen.findByText("已手动停止本次生成。")).toBeInTheDocument();
+    expect(document.querySelector(".agent-streaming-status")).toBeNull();
+    await waitFor(() => expect(mockAgentApi.cancelSessionTurn).toHaveBeenCalledWith(globalSession.id));
   });
 });

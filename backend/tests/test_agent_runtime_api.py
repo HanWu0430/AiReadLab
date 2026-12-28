@@ -558,3 +558,208 @@ def test_agent_paper_tools_handle_unparsed_remote_pdf_gracefully_and_auto_parse_
         assert json.loads(by_name_2["get_paper_outline"])["hasParsedText"] is True
         assert "Q-Former bridges frozen image encoder" in by_name_2["read_paper_pages"]
         assert local_pdf.read_bytes().startswith(b"%PDF-")
+
+
+def test_agent_thinking_mode_streams_persists_and_formats_payload(tmp_path, monkeypatch):
+    monkeypatch.setenv("PAPER_AGENT_DATA_DIR", str(tmp_path / "app"))
+    from backend.app import main as main_module
+    from backend.app.agent import runtime as runtime_module
+    from backend.app.agent.llm_adapter import (
+        LLMDeltaEvent,
+        LLMReasoningDeltaEvent,
+        LLMTurnResult,
+        _ThinkTagSplitter,
+        _apply_thinking_payload,
+    )
+
+    # Verify _apply_thinking_payload respects local vs strict cloud hosts
+    p_local = {"model": "qwen3.5-35b-a3b", "messages": []}
+    assert _apply_thinking_payload(p_local, {"baseUrl": "http://172.31.224.77:8000/v1", "thinkingMode": "on"}, "openai_compatible") == "chat_template_kwargs"
+    assert p_local["chat_template_kwargs"] == {"enable_thinking": True}
+
+    p_local_off = {"model": "qwen3.5-35b-a3b", "messages": []}
+    assert _apply_thinking_payload(p_local_off, {"baseUrl": "http://172.31.224.77:8000/v1", "thinkingMode": "off"}, "openai_compatible") == "chat_template_kwargs"
+    assert p_local_off["chat_template_kwargs"] == {"enable_thinking": False}
+
+    p_openai_off = {"model": "gpt-4.1-mini", "messages": []}
+    assert _apply_thinking_payload(p_openai_off, {"baseUrl": "https://api.openai.com/v1", "thinkingMode": "off"}, "openai_compatible") is None
+    assert "chat_template_kwargs" not in p_openai_off
+
+    # Verify _ThinkTagSplitter splits chunked <think>...</think> boundaries cleanly
+    splitter = _ThinkTagSplitter()
+    emitted = []
+    for ch in ["<th", "ink>\nStep 1", " logic</thi", "nk>\n\nFinal answer"]:
+        emitted.extend(splitter.feed(ch))
+    emitted.extend(splitter.flush())
+    reasoning_out = "".join(txt for kind, txt in emitted if kind == "reasoning")
+    content_out = "".join(txt for kind, txt in emitted if kind == "content")
+    assert reasoning_out == "Step 1 logic"
+    assert content_out == "Final answer"
+
+    seen_thinking_modes: list[str] = []
+
+    async def fake_stream_with_thinking(settings, messages, tools=None, tool_mode="auto"):
+        seen_thinking_modes.append(str(settings.get("thinkingMode")))
+        yield LLMReasoningDeltaEvent(text="先分析问题条件。")
+        yield LLMReasoningDeltaEvent(text="再核对公式推导。")
+        yield LLMDeltaEvent(text="这是最终推导结论。")
+        yield LLMTurnResult(
+            content="这是最终推导结论。",
+            reasoning="先分析问题条件。再核对公式推导。",
+            tool_calls=[],
+            provider="test",
+            model="qwen3.5-35b-a3b",
+        )
+
+    monkeypatch.setattr(runtime_module, "stream_llm_turn", fake_stream_with_thinking)
+
+    with TestClient(main_module.app) as client:
+        sess = client.post("/agent/sessions", json={"scopeType": "global"}).json()
+        resp = client.post(
+            f"/agent/sessions/{sess['id']}/turns/stream",
+            json={"input": "请推导这个损失函数", "thinkingMode": "on"},
+        )
+        assert resp.status_code == 200
+        assert seen_thinking_modes == ["on"]
+        events = _parse_sse(resp.text)
+        r_deltas = [data["text"] for name, data in events if name == "reasoning_delta"]
+        assert "".join(r_deltas) == "先分析问题条件。再核对公式推导。"
+        assert [data["text"] for name, data in events if name == "delta"] == ["这是最终推导结论。"]
+
+        hist = client.get(f"/agent/sessions/{sess['id']}/messages").json()
+        asst = hist["messages"][1]
+        assert asst["reasoning"] == "先分析问题条件。再核对公式推导。"
+        assert asst["content"] == "这是最终推导结论。"
+
+
+def test_agent_cancel_endpoint_and_stale_streaming_healing(tmp_path, monkeypatch):
+    monkeypatch.setenv("PAPER_AGENT_DATA_DIR", str(tmp_path / "app"))
+    import asyncio
+    from backend.app import main as main_module
+    from backend.app.agent import runtime as runtime_module
+    from backend.app.agent.llm_adapter import LLMDeltaEvent, LLMTurnResult
+
+    async def _run_cancel_scenario():
+        started_event = asyncio.Event()
+
+        async def slow_stream_llm_turn(settings, messages, tools=None, tool_mode="auto", force_text=False):
+            yield LLMDeltaEvent(text="部分已生成")
+            started_event.set()
+            await asyncio.sleep(30)
+            yield LLMTurnResult(content="不会到达", tool_calls=[], provider="test", model="mock")
+
+        monkeypatch.setattr(runtime_module, "stream_llm_turn", slow_stream_llm_turn)
+
+        with TestClient(main_module.app) as client:
+            sess = client.post("/agent/sessions", json={"scopeType": "global"}).json()
+            sid = sess["id"]
+
+            collected: list[tuple[str, dict]] = []
+
+            async def _consume_turn():
+                async for evt in runtime_module.run_agent_turn_stream(
+                    session_id=sid,
+                    user_input="测试中途取消",
+                ):
+                    collected.append(evt)
+
+            task = asyncio.create_task(_consume_turn())
+            await asyncio.wait_for(started_event.wait(), timeout=2.0)
+
+            cancel_res = await asyncio.to_thread(client.post, f"/agent/sessions/{sid}/cancel")
+            assert cancel_res.status_code == 200
+            assert cancel_res.json()["cancelled"] is True
+
+            await asyncio.wait_for(task, timeout=2.0)
+            done_evts = [d for name, d in collected if name == "turn_done"]
+            assert done_evts and done_evts[0]["status"] == "cancelled"
+
+            hist = client.get(f"/agent/sessions/{sid}/messages").json()
+            asst_msg = hist["messages"][-1]
+            assert asst_msg["status"] == "cancelled"
+            assert "部分已生成" in asst_msg["content"]
+
+            # Also verify orphaned 'streaming' rows + 'running' tool calls in SQLite heal to 'cancelled'
+            now = main_module.now_iso()
+            with main_module.connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO agent_messages(
+                        session_id, turn_id, role, content, citations_json, status, created_at
+                    ) VALUES (?, 'orphaned-turn-1', 'assistant', '', '[]', 'streaming', ?)
+                    """,
+                    (sid, now),
+                )
+                msg_id = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+                conn.execute(
+                    """
+                    INSERT INTO agent_tool_calls(
+                        session_id, message_id, turn_id, call_id, tool_name,
+                        arguments_json, status, created_at
+                    ) VALUES (?, ?, 'orphaned-turn-1', 'tc-orphan', 'read_paper_pages', '{}', 'running', ?)
+                    """,
+                    (sid, msg_id, now),
+                )
+
+            healed_hist = client.get(f"/agent/sessions/{sid}/messages").json()
+            orphan_msg = next(m for m in healed_hist["messages"] if m["turnId"] == "orphaned-turn-1")
+            assert orphan_msg["status"] == "cancelled"
+            assert orphan_msg["toolCalls"][0]["status"] == "cancelled"
+
+    asyncio.run(_run_cancel_scenario())
+
+
+def test_database_uses_wal_mode_and_busy_timeout(tmp_path, monkeypatch):
+    monkeypatch.setenv("PAPER_AGENT_DATA_DIR", str(tmp_path / "app"))
+    from backend.app.database import connect, init_db
+
+    init_db()
+    with connect() as conn:
+        journal_mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+        busy_timeout = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+
+    assert journal_mode == "wal"
+    assert busy_timeout >= 30000
+
+
+def test_stream_turn_pre_persistence_and_router_errors_emit_sse_error_event(tmp_path, monkeypatch):
+    monkeypatch.setenv("PAPER_AGENT_DATA_DIR", str(tmp_path / "app"))
+    import sqlite3
+    from backend.app import main as main_module
+    from backend.app.agent import router as router_module
+    from backend.app.agent import runtime as runtime_module
+
+    def boom_coverage(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(runtime_module, "_load_knowledge_coverage_hint", boom_coverage)
+
+    with TestClient(main_module.app) as client:
+        sess = client.post("/agent/sessions", json={"scopeType": "global"}).json()
+        resp = client.post(
+            f"/agent/sessions/{sess['id']}/turns/stream",
+            json={"input": "e⊥re f向量首次提到是在论文的哪里"},
+        )
+        assert resp.status_code == 200
+        events = _parse_sse(resp.text)
+        err_events = [data for name, data in events if name == "error"]
+        assert err_events, f"Expected SSE error event, got: {events}"
+        assert "database is locked" in err_events[0]["message"]
+
+        # Also verify router.event_generator catches unexpected generator crashes cleanly
+        async def broken_generator(**kwargs):
+            if False:
+                yield ("turn_start", {})
+            raise RuntimeError("simulated router generator crash")
+
+        monkeypatch.setattr(router_module, "run_agent_turn_stream", broken_generator)
+        resp2 = client.post(
+            f"/agent/sessions/{sess['id']}/turns/stream",
+            json={"input": "触发路由层异常兜底"},
+        )
+        assert resp2.status_code == 200
+        events2 = _parse_sse(resp2.text)
+        err_events2 = [data for name, data in events2 if name == "error"]
+        assert err_events2
+        assert "simulated router generator crash" in err_events2[0]["message"]
+

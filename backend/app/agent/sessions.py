@@ -291,6 +291,31 @@ def get_session_messages(conn: sqlite3.Connection, session_id: str) -> dict[str,
         "SELECT * FROM agent_messages WHERE session_id = ? ORDER BY id ASC",
         (session_id,),
     ).fetchall()
+    stale_streaming: list[tuple[int, str]] = []
+    for mr in msg_rows:
+        if mr["role"] == "assistant" and mr["status"] == "streaming":
+            from .runtime import is_turn_active
+
+            if not is_turn_active(str(mr["turn_id"])):
+                stale_streaming.append((int(mr["id"]), str(mr["turn_id"])))
+    if stale_streaming:
+        for msg_id, tid in stale_streaming:
+            conn.execute(
+                "UPDATE agent_messages SET status = 'cancelled' WHERE id = ? AND status = 'streaming'",
+                (msg_id,),
+            )
+            conn.execute(
+                """
+                UPDATE agent_tool_calls
+                SET status = 'cancelled', result_summary = COALESCE(NULLIF(result_summary, ''), '已手动停止')
+                WHERE turn_id = ? AND status = 'running'
+                """,
+                (tid,),
+            )
+        msg_rows = conn.execute(
+            "SELECT * FROM agent_messages WHERE session_id = ? ORDER BY id ASC",
+            (session_id,),
+        ).fetchall()
     tool_rows = conn.execute(
         "SELECT * FROM agent_tool_calls WHERE session_id = ? ORDER BY id ASC",
         (session_id,),
@@ -378,6 +403,7 @@ def get_session_messages(conn: sqlite3.Connection, session_id: str) -> dict[str,
                 "turnId": turn_id,
                 "role": role,
                 "content": md["content"],
+                "reasoning": (md.get("reasoning") or "") if role == "assistant" else "",
                 "activeSkillId": md["active_skill_id"],
                 "context": json_load(md["context_json"], {}),
                 "citations": json_load(md["citations_json"], []),

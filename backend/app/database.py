@@ -39,14 +39,21 @@ def get_skills_dir() -> Path:
 
 
 def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(get_db_path())
+    conn = sqlite3.connect(get_db_path(), timeout=30.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 30000")
+    conn.execute("PRAGMA synchronous = NORMAL")
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
 def init_db() -> None:
     with connect() as conn:
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+        except sqlite3.OperationalError:
+            # Skip transient lock contention during journal mode switch; subsequent requests retry.
+            pass
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS papers (
@@ -354,6 +361,7 @@ def init_db() -> None:
                 turn_id TEXT NOT NULL,
                 role TEXT NOT NULL,
                 content TEXT NOT NULL DEFAULT '',
+                reasoning TEXT NOT NULL DEFAULT '',
                 active_skill_id TEXT,
                 context_json TEXT NOT NULL DEFAULT '{}',
                 citations_json TEXT NOT NULL DEFAULT '[]',
@@ -480,6 +488,7 @@ def init_db() -> None:
         _ensure_column(conn, "research_topics", "summary_updated_at", "TEXT")
         _ensure_column(conn, "research_topic_papers", "note", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "agent_sessions", "model_override", "TEXT NOT NULL DEFAULT 'auto'")
+        _ensure_column(conn, "agent_messages", "reasoning", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "agent_messages", "suggestions_json", "TEXT NOT NULL DEFAULT '[]'")
         _ensure_column(conn, "knowledge_chunks", "page_end", "INTEGER")
         _ensure_column(conn, "knowledge_chunks", "section_title", "TEXT")

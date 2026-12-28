@@ -144,6 +144,99 @@ describe("MarkdownContent", () => {
       { type: "math", text: "g = h" }
     ]);
   });
+
+  it("renders GFM pipe tables with bold, inline math, citations, and horizontal rules", () => {
+    const sample = [
+      "### 7. 整体命名的逻辑链条",
+      "| 命名部分 | 对应问题 | 对应方法 | 论文位置 |",
+      "|---------|---------|---------|---------|",
+      "| **Visual** | 多模态查询与纯图像索引的分布不匹配 | 外部视觉记忆库 $B$ 构建子空间 | 第3页 [1] |",
+      "| **Inertia** | 参考图的背景/风格干扰（残留局部惯性） | 参考惯性子空间 $C^-$ + Woodbury白化 | 第3-4页 |",
+      "| **Subspace** | 如何同时处理目标特征和干扰特征 | 双子空间架构（$C^+$ 和 $C^-$） | 第3页 |",
+      "",
+      "---"
+    ].join("\n");
+
+    const { container } = render(
+      <MarkdownContent
+        content={sample}
+        highlight="Woodbury"
+        renderCitation={(indices, key) => (
+          <button key={key} type="button" data-testid={`cite-${indices.join(",")}`}>
+            [{indices.join(",")}]
+          </button>
+        )}
+      />
+    );
+
+    expect(screen.getByRole("heading", { name: "7. 整体命名的逻辑链条" })).toBeInTheDocument();
+    const table = container.querySelector(".markdown-table-wrap table");
+    expect(table).not.toBeNull();
+    expect(table?.querySelectorAll("thead th")).toHaveLength(4);
+    expect(table?.querySelectorAll("tbody tr")).toHaveLength(3);
+    expect(screen.getByText("Visual").tagName.toLowerCase()).toBe("strong");
+    expect(screen.getByTestId("cite-1")).toHaveTextContent("[1]");
+    expect(container.querySelectorAll("tbody .markdown-math-inline .katex")).toHaveLength(4);
+    const mark = screen.getByText("Woodbury");
+    expect(mark.tagName.toLowerCase()).toBe("mark");
+    expect(container.querySelector("hr")).not.toBeNull();
+    expect(container.textContent).not.toContain("|---------|");
+  });
+
+  it("parses table alignments, escaped pipes, math/code pipes, <br>, and adjacent paragraphs cleanly", () => {
+    const sample = [
+      "对比如下：",
+      "Left | Center | Right | Default",
+      ":--- | :---: | ---: | ---",
+      "`a | b` | $P(A | B)$ & $\\|x\\|_2$ | c \\| d | line1<br/>line2",
+      "| only two | cells |",
+      "注：以上为表后段落。",
+      "***"
+    ].join("\n");
+
+    const blocks = parseMarkdownBlocks(sample);
+    expect(blocks).toEqual([
+      { type: "paragraph", text: "对比如下：" },
+      {
+        type: "table",
+        headers: ["Left", "Center", "Right", "Default"],
+        alignments: ["left", "center", "right", null],
+        rows: [
+          ["`a | b`", "$P(A | B)$ & $\\|x\\|_2$", "c | d", "line1<br/>line2"],
+          ["only two", "cells", "", ""]
+        ]
+      },
+      { type: "paragraph", text: "注：以上为表后段落。" },
+      { type: "hr" }
+    ]);
+
+    const { container } = render(<MarkdownContent content={sample} />);
+    const ths = Array.from(container.querySelectorAll("thead th")) as HTMLElement[];
+    expect(ths.map((th) => th.style.textAlign)).toEqual(["left", "center", "right", ""]);
+    expect(screen.getByText("a | b").tagName.toLowerCase()).toBe("code");
+    expect(container.querySelectorAll("tbody td .katex")).toHaveLength(2);
+    expect(screen.getByText("c | d")).toBeInTheDocument();
+    expect(container.querySelector("tbody td br")).not.toBeNull();
+    expect(screen.getByText("注：以上为表后段落。")).toBeInTheDocument();
+    expect(container.querySelector("hr")).not.toBeNull();
+  });
+
+  it("does not misparse code blocks, math blocks, or plain pipe text without a delimiter row as tables", () => {
+    const sample = [
+      "普通文本中提到 $P(A | B)$ 不应成为表格。",
+      "",
+      "```markdown",
+      "| col1 | col2 |",
+      "| --- | --- |",
+      "| val1 | val2 |",
+      "```"
+    ].join("\n");
+
+    const blocks = parseMarkdownBlocks(sample);
+    expect(blocks.map((b) => b.type)).toEqual(["paragraph", "code"]);
+    const { container } = render(<MarkdownContent content={sample} />);
+    expect(container.querySelector("table")).toBeNull();
+  });
 });
 
 describe("KnowledgeQaProgressToast", () => {

@@ -2889,43 +2889,57 @@ def delete_annotation(paper_id: int, annotation_id: int, background_tasks: Backg
 
 @app.post("/papers/{paper_id}/translate-selection")
 async def translate_selection(paper_id: int, payload: TranslatePayload) -> dict[str, str]:
-    from .agent.providers import resolve_translate_llm_settings
+    from .agent.providers import resolve_translate_llm_candidates
 
     with connect() as conn:
-        settings = resolve_translate_llm_settings(conn)
-    language = payload.targetLanguage or settings.get("defaultLanguage") or "中文"
+        candidates = resolve_translate_llm_candidates(conn)
+    primary = candidates[0]
+    language = payload.targetLanguage or primary.get("defaultLanguage") or "中文"
     messages = [
         {"role": "system", "content": "You translate academic writing accurately and concisely. Return only the translation."},
         {"role": "user", "content": f"Translate the following passage into {language}:\n\n{payload.text}"},
     ]
-    try:
-        content, provider, model = await chat(settings, messages)
-        return {"translation": content.strip(), "provider": provider, "model": model}
-    except LLMError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    last_exc: LLMError | None = None
+    for settings in candidates:
+        try:
+            content, provider, model = await chat(settings, messages)
+            return {"translation": content.strip(), "provider": provider, "model": model}
+        except LLMError as exc:
+            last_exc = exc
+    raise HTTPException(status_code=400, detail=str(last_exc)) from last_exc
 
 
 @app.post("/papers/{paper_id}/translate-selection/stream")
 async def translate_selection_stream(paper_id: int, payload: TranslatePayload) -> StreamingResponse:
-    from .agent.providers import resolve_translate_llm_settings
+    from .agent.providers import resolve_translate_llm_candidates
 
     with connect() as conn:
-        settings = resolve_translate_llm_settings(conn)
-    language = payload.targetLanguage or settings.get("defaultLanguage") or "中文"
+        candidates = resolve_translate_llm_candidates(conn)
+    primary = candidates[0]
+    language = payload.targetLanguage or primary.get("defaultLanguage") or "中文"
     messages = [
         {"role": "system", "content": "You translate academic writing accurately and concisely. Return only the translation."},
         {"role": "user", "content": f"Translate the following passage into {language}:\n\n{payload.text}"},
     ]
-    provider = settings.get("provider", "openai_compatible")
-    model = str(settings.get("ollamaModel") if provider == "ollama" else settings.get("model") or "")
 
     async def generate():
-        try:
-            async for chunk in chat_stream(settings, messages):
-                yield f"data: {json_dump({'delta': chunk})}\n\n"
-            yield f"data: {json_dump({'done': True, 'provider': provider, 'model': model})}\n\n"
-        except LLMError as exc:
-            yield f"data: {json_dump({'error': str(exc)})}\n\n"
+        emitted_any = False
+        last_exc: LLMError | None = None
+        for settings in candidates:
+            provider = settings.get("provider", "openai_compatible")
+            model = str(settings.get("ollamaModel") if provider == "ollama" else settings.get("model") or "")
+            try:
+                async for chunk in chat_stream(settings, messages):
+                    if chunk:
+                        emitted_any = True
+                        yield f"data: {json_dump({'delta': chunk})}\n\n"
+                yield f"data: {json_dump({'done': True, 'provider': provider, 'model': model})}\n\n"
+                return
+            except LLMError as exc:
+                last_exc = exc
+                if emitted_any:
+                    break
+        yield f"data: {json_dump({'error': str(last_exc or '翻译请求失败')})}\n\n"
 
     return StreamingResponse(
         generate(),

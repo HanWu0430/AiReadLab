@@ -98,6 +98,8 @@ export function SettingsDialog({
   const [knowledgeDataClearing, setKnowledgeDataClearing] = useState(false);
   const [activeSection, setActiveSection] = useState<SettingsSectionId>("basic");
   const [savedSnapshot, setSavedSnapshot] = useState("");
+  const [routingDirty, setRoutingDirty] = useState(false);
+  const routingSaveHandleRef = useRef<(() => Promise<boolean>) | null>(null);
   const sectionRefs = useRef<Record<SettingsSectionId, HTMLElement | null>>({
     basic: null,
     ai: null,
@@ -106,7 +108,7 @@ export function SettingsDialog({
   const contentRef = useRef<HTMLDivElement | null>(null);
 
   const currentSnapshot = useMemo(() => settingsSnapshot(settings, zoteroPath, mendeleyPath, null), [settings, zoteroPath, mendeleyPath]);
-  const isDirty = !loading && currentSnapshot !== savedSnapshot;
+  const isDirty = !loading && (currentSnapshot !== savedSnapshot || routingDirty);
   const isSaveDisabled = !isDirty || saving;
   const embeddingDraftConfigurationError = useMemo(() => {
     const provider = settings.embeddingProvider ?? "openai_compatible";
@@ -346,6 +348,12 @@ export function SettingsDialog({
   async function save(closeAfterSave = false) {
     setSaving(true);
     try {
+      if (routingDirty && routingSaveHandleRef.current) {
+        const routingOk = await routingSaveHandleRef.current();
+        if (!routingOk) {
+          return;
+        }
+      }
       const saved = await api.saveSettings({ ...settings, zoteroPath, mendeleyPath });
       const nextSettings = { ...emptySettings, ...saved };
       setSettings(nextSettings);
@@ -1041,6 +1049,8 @@ export function SettingsDialog({
                     setMessage={setMessage}
                     onImported={reloadImportedSettings}
                     languageSlot={languageSlot}
+                    onRoutingDirtyChange={setRoutingDirty}
+                    routingSaveHandleRef={routingSaveHandleRef}
                   />
                 </div>
 

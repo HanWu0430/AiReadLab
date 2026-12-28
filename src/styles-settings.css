@@ -1023,7 +1023,15 @@
 .settings-modal .provider-editor-footer,
 .settings-modal .provider-routing-footer {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: 10px;
+}
+
+.settings-modal .provider-routing-dirty-note {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #b45309;
 }
 
 .settings-modal .settings-card-title-with-icon {
@@ -1153,9 +1161,29 @@
   font-variant-numeric: tabular-nums;
 }
 
-.settings-modal .provider-language-divider {
+.settings-modal .provider-translation-section {
   border-top: 1px solid var(--line-subtle);
   padding-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-modal .provider-translation-row {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr 1fr;
+  gap: 10px;
+  align-items: center;
+}
+
+.settings-modal .provider-translation-row input:disabled {
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+
+.settings-modal .provider-language-divider {
+  border-top: 1px solid var(--line-subtle);
+  padding-top: 12px;
 }
 
 .settings-modal .provider-language-row {
@@ -1212,7 +1240,8 @@
   }
 
   .settings-modal .provider-editor-grid,
-  .settings-modal .provider-tier-row {
+  .settings-modal .provider-tier-row,
+  .settings-modal .provider-translation-row {
     grid-template-columns: 1fr;
   }
 

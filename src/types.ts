@@ -915,6 +915,7 @@ export type AgentScopeType = "paper" | "topic" | "library" | "global";
 export type AgentApprovalMode = "confirm" | "auto_write" | "full_auto";
 export type AgentSessionApprovalMode = "inherit" | AgentApprovalMode;
 export type AgentToolMode = "auto" | "native" | "prompt";
+export type AgentThinkingMode = "auto" | "on" | "off";
 
 export type AgentSettings = {
   approvalMode: AgentApprovalMode;
@@ -1120,6 +1121,7 @@ export type AgentMessage = {
   turnId: string;
   role: "user" | "assistant" | "tool";
   content: string;
+  reasoning?: string;
   activeSkillId?: string | null;
   activeSkillName?: string | null;
   context?: AgentEphemeralContext;
@@ -1221,6 +1223,7 @@ export type AgentSseEvent =
   | { event: "papertable_updated"; data: PaperTable }
   | { event: "papertable_cell_delta"; data: { tableId: string; updates: PaperTableCellUpdate[] } }
   | { event: "suggestions"; data: { items: string[] } }
+  | { event: "reasoning_delta"; data: { text: string; step?: number } }
   | { event: "delta"; data: { text: string } }
   | { event: "turn_done"; data: { sessionId: string; turnId: string; assistantMessageId: number; status: string; provider?: string; model?: string; steps?: number; usedFallback?: boolean; citationCount?: number; papertableCount?: number } }
   | { event: "error"; data: { message: string; recoverable?: boolean } };
@@ -1285,6 +1288,7 @@ export type LLMRoutingConfig = {
   defaultTier: ModelTier;
   autoRoutingEnabled: boolean;
   slots: Record<ModelTier, ModelSlotBinding>;
+  translation?: ModelSlotBinding;
   fallbacks: ModelSlotBinding[];
 };
 

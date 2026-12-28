@@ -241,7 +241,7 @@ export const DETAILED_ONBOARDING_STEPS: OnboardingStep[] = [
   {
     id: "routing",
     title: "按任务自动选模型",
-    body: "把翻译交给极速档，日常问答交给主力档，复杂对比交给强推理档。需要时加备用模型，点击「保存路由与回退配置」。对话时选 Auto 或手动指定模型。",
+    body: "把轻量查询交给极速档，日常问答交给主力档，复杂对比交给强推理档，也可在「划词翻译模型」单独指定翻译渠道与模型。需要时加备用模型，点击「保存路由与回退配置」。对话时选 Auto 或手动指定模型。",
     requiresSettings: true,
     targetId: "settings-routing"
   },

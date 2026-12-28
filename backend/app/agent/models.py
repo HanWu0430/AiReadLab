@@ -9,6 +9,7 @@ ScopeType = Literal["paper", "topic", "library", "global"]
 ApprovalMode = Literal["confirm", "auto_write", "full_auto"]
 SessionApprovalMode = Literal["inherit", "confirm", "auto_write", "full_auto"]
 AgentToolMode = Literal["auto", "native", "prompt"]
+AgentThinkingMode = Literal["auto", "on", "off"]
 
 VALID_SCOPES = {"paper", "topic", "library", "global"}
 VALID_APPROVAL_MODES = {"confirm", "auto_write", "full_auto"}
@@ -79,6 +80,7 @@ class AgentTurnPayload(BaseModel):
     skillId: str | None = None
     approvalMode: SessionApprovalMode | None = None
     modelSelection: str | None = None
+    thinkingMode: AgentThinkingMode | None = None
     ephemeralContext: EphemeralContextPayload = Field(default_factory=EphemeralContextPayload)
 
 
@@ -110,6 +112,7 @@ class RoutingSavePayload(BaseModel):
     defaultTier: Literal["fast", "balanced", "reasoning"] | None = None
     autoRoutingEnabled: bool | None = None
     slots: dict[str, dict[str, str]] | None = None
+    translation: dict[str, str] | None = None
     fallbacks: list[dict[str, str]] | None = None
 
 

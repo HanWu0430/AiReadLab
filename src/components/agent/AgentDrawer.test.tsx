@@ -17,6 +17,7 @@ const mockAgentApi = vi.hoisted(() => ({
   deleteSession: vi.fn(),
   getSessionMessages: vi.fn(),
   streamTurn: vi.fn(),
+  cancelSessionTurn: vi.fn(),
   confirmAction: vi.fn(),
   rejectAction: vi.fn(),
   listSkills: vi.fn(),
@@ -133,6 +134,7 @@ beforeEach(() => {
   }));
   mockAgentApi.listSessions.mockResolvedValue({ items: [paperSession], total: 1 });
   mockAgentApi.getSessionMessages.mockResolvedValue({ session: paperSession, messages: [] });
+  mockAgentApi.cancelSessionTurn.mockResolvedValue({ cancelled: true, sessionId: paperSession.id, cancelledTurns: 1 });
   mockAgentApi.listSkills.mockResolvedValue({
     items: [builtinSkill, codeSkillUntrusted],
     total: 2,
@@ -538,6 +540,323 @@ describe("AgentDrawer & SkillManagerDialog", () => {
     await user.type(title, "Methods review");
     await user.click(screen.getByRole("button", { name: "保存会话名称" }));
     await waitFor(() => expect(mockAgentApi.updateSession).toHaveBeenCalledWith(paperSession.id, { title: "Methods review" }));
+  });
+
+  it("toggles deep thinking mode, streams reasoning_delta, and toggles collapsible thinking block", async () => {
+    window.localStorage.removeItem("aireadlab.agent.thinkingEnabled");
+    const user = userEvent.setup();
+
+    mockAgentApi.streamTurn.mockImplementation(async (_sid, _payload, onEvent: (e: AgentSseEvent) => void) => {
+      onEvent({
+        event: "turn_start",
+        data: { sessionId: paperSession.id, turnId: "t-think", userMessageId: 20, assistantMessageId: 21, approvalMode: "confirm" }
+      });
+      onEvent({ event: "reasoning_delta", data: { text: "先拆解损失函数的梯度项。", step: 1 } });
+      onEvent({ event: "delta", data: { text: "最终梯度形式如下。" } });
+      onEvent({
+        event: "turn_done",
+        data: { sessionId: paperSession.id, turnId: "t-think", assistantMessageId: 21, status: "completed", model: "qwen3.5-35b-a3b" }
+      });
+    });
+
+    mockAgentApi.getSessionMessages
+      .mockResolvedValueOnce({ session: paperSession, messages: [] })
+      .mockResolvedValueOnce({
+        session: { ...paperSession, messageCount: 2 },
+        messages: [
+          {
+            id: 20,
+            sessionId: paperSession.id,
+            turnId: "t-think",
+            role: "user",
+            content: "推导梯度",
+            citations: [],
+            status: "completed",
+            toolCalls: [],
+            actions: [],
+            createdAt: "2026-12-03T00:00:00Z"
+          },
+          {
+            id: 21,
+            sessionId: paperSession.id,
+            turnId: "t-think",
+            role: "assistant",
+            content: "最终梯度形式如下。",
+            reasoning: "先拆解损失函数的梯度项。",
+            citations: [],
+            status: "completed",
+            toolCalls: [],
+            actions: [],
+            createdAt: "2026-12-03T00:00:00Z"
+          }
+        ]
+      });
+
+    render(
+      <AgentDrawer
+        open
+        docked={false}
+        width={460}
+        activeScope={{ scopeType: "paper", scopeId: 1, scopeLabel: "Attention Paper" }}
+        liveReaderContext={null}
+        askRequest={null}
+        onClose={vi.fn()}
+        onToggleDocked={vi.fn()}
+        onResizeWidth={vi.fn()}
+        onStreamingChange={vi.fn()}
+        onPendingActionsChange={vi.fn()}
+        onCitationClick={vi.fn()}
+        onActionApplied={vi.fn()}
+        setMessage={vi.fn()}
+      />
+    );
+
+    const thinkBtn = await screen.findByRole("button", { name: "深度思考" });
+    expect(thinkBtn).toHaveAttribute("aria-pressed", "false");
+    await user.click(thinkBtn);
+    expect(thinkBtn).toHaveAttribute("aria-pressed", "true");
+
+    const textarea = screen.getByRole("textbox", { name: "向 AI 助手提问" });
+    await user.type(textarea, "推导梯度{Enter}");
+
+    expect(mockAgentApi.streamTurn).toHaveBeenCalledWith(
+      paperSession.id,
+      expect.objectContaining({ thinkingMode: "on" }),
+      expect.any(Function),
+      expect.any(AbortSignal)
+    );
+
+    expect(await screen.findByText("最终梯度形式如下。")).toBeInTheDocument();
+    const toggle = screen.getByRole("button", { name: /深度思考过程/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByLabelText("模型思考过程")).toHaveTextContent("先拆解损失函数的梯度项。");
+  });
+
+  it("clears streaming spinner immediately when stopped even if backend sync lags behind", async () => {
+    const user = userEvent.setup();
+
+    mockAgentApi.streamTurn.mockImplementation(
+      async (_sid, _payload, onEvent: (e: AgentSseEvent) => void, signal?: AbortSignal) => {
+        onEvent({
+          event: "turn_start",
+          data: { sessionId: paperSession.id, turnId: "t-stop", userMessageId: 30, assistantMessageId: 31, approvalMode: "confirm" }
+        });
+        onEvent({
+          event: "tool_call_start",
+          data: { callId: "tc-1", toolName: "get_paper_outline", label: "get_paper_outline", arguments: {} }
+        });
+        onEvent({
+          event: "tool_call_end",
+          data: { callId: "tc-1", toolName: "get_paper_outline", label: "get_paper_outline", status: "success", summary: "ok", durationMs: 11 }
+        });
+        await new Promise<void>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+        });
+      }
+    );
+
+    // Simulate a backend race where SQLite still returns status: "streaming" right after abort
+    mockAgentApi.getSessionMessages
+      .mockResolvedValueOnce({ session: paperSession, messages: [] })
+      .mockResolvedValueOnce({
+        session: { ...paperSession, messageCount: 2 },
+        messages: [
+          {
+            id: 30,
+            sessionId: paperSession.id,
+            turnId: "t-stop",
+            role: "user",
+            content: "1",
+            citations: [],
+            status: "completed",
+            toolCalls: [],
+            actions: [],
+            createdAt: "2026-12-03T00:00:00Z"
+          },
+          {
+            id: 31,
+            sessionId: paperSession.id,
+            turnId: "t-stop",
+            role: "assistant",
+            content: "",
+            citations: [],
+            status: "streaming",
+            toolCalls: [{ callId: "tc-1", toolName: "get_paper_outline", arguments: {}, status: "success", durationMs: 11 }],
+            actions: [],
+            createdAt: "2026-12-03T00:00:00Z"
+          }
+        ]
+      });
+
+    render(
+      <AgentDrawer
+        open
+        docked={false}
+        width={460}
+        activeScope={{ scopeType: "paper", scopeId: 1, scopeLabel: "Attention Paper" }}
+        liveReaderContext={null}
+        askRequest={null}
+        onClose={vi.fn()}
+        onToggleDocked={vi.fn()}
+        onResizeWidth={vi.fn()}
+        onStreamingChange={vi.fn()}
+        onPendingActionsChange={vi.fn()}
+        onCitationClick={vi.fn()}
+        onActionApplied={vi.fn()}
+        setMessage={vi.fn()}
+      />
+    );
+
+    const textarea = await screen.findByRole("textbox", { name: "向 AI 助手提问" });
+    await user.type(textarea, "1{Enter}");
+
+    const stopBtn = await screen.findByRole("button", { name: "停止生成" });
+    await user.click(stopBtn);
+
+    expect(await screen.findByText("已手动停止本次生成。")).toBeInTheDocument();
+    await waitFor(() => expect(mockAgentApi.cancelSessionTurn).toHaveBeenCalledWith(paperSession.id));
+    expect(screen.queryByText(/正在思考并调用工具/)).not.toBeInTheDocument();
+    expect(document.querySelector(".agent-streaming-status")).toBeNull();
+    expect(screen.getByRole("button", { name: "发送消息" })).toBeInTheDocument();
+  });
+
+  it("preserves user prompt and SSE error message when turn fails before DB persistence", async () => {
+    const user = userEvent.setup();
+
+    mockAgentApi.streamTurn.mockImplementation(
+      async (_sid, _payload, onEvent: (e: AgentSseEvent) => void) => {
+        onEvent({
+          event: "error",
+          data: { message: "助手执行异常：database is locked", recoverable: true }
+        });
+      }
+    );
+    mockAgentApi.getSessionMessages.mockResolvedValue({
+      session: paperSession,
+      messages: []
+    });
+
+    render(
+      <AgentDrawer
+        open
+        docked={false}
+        width={460}
+        activeScope={{ scopeType: "paper", scopeId: 1, scopeLabel: "Attention Paper" }}
+        liveReaderContext={null}
+        askRequest={null}
+        onClose={vi.fn()}
+        onToggleDocked={vi.fn()}
+        onResizeWidth={vi.fn()}
+        onStreamingChange={vi.fn()}
+        onPendingActionsChange={vi.fn()}
+        onCitationClick={vi.fn()}
+        onActionApplied={vi.fn()}
+        setMessage={vi.fn()}
+      />
+    );
+
+    const textarea = await screen.findByRole("textbox", { name: "向 AI 助手提问" });
+    await user.type(textarea, "e⊥re f向量首次提到是在论文的哪里{Enter}");
+
+    expect(await screen.findByText("e⊥re f向量首次提到是在论文的哪里")).toBeInTheDocument();
+    expect(await screen.findByText("助手执行异常：database is locked")).toBeInTheDocument();
+  });
+
+  it("renders Markdown tables and horizontal rules streamed in assistant responses", async () => {
+    const user = userEvent.setup();
+    const markdownReply = [
+      "### 7. 整体命名的逻辑链条",
+      "| 命名部分 | 对应问题 | 对应方法 | 论文位置 |",
+      "|---------|---------|---------|---------|",
+      "| **Visual** | 多模态查询与纯图像索引的分布不匹配 | 外部视觉记忆库 $B$ 构建子空间 | 第3页 |",
+      "| **Inertia** | 参考图的背景/风格干扰 | 参考惯性子空间 $C^-$ | 第3-4页 |",
+      "",
+      "---"
+    ].join("\n");
+
+    mockAgentApi.streamTurn.mockImplementation(
+      async (_sid, _payload, onEvent: (e: AgentSseEvent) => void) => {
+        onEvent({
+          event: "turn_start",
+          data: { sessionId: paperSession.id, turnId: "t-table", userMessageId: 40, assistantMessageId: 41, approvalMode: "confirm" }
+        });
+        onEvent({ event: "delta", data: { text: markdownReply } });
+        onEvent({
+          event: "turn_done",
+          data: {
+            sessionId: paperSession.id,
+            turnId: "t-table",
+            assistantMessageId: 41,
+            status: "completed",
+            provider: "openai_compatible",
+            model: "gpt-4o-mini"
+          }
+        });
+      }
+    );
+    mockAgentApi.getSessionMessages
+      .mockResolvedValueOnce({ session: paperSession, messages: [] })
+      .mockResolvedValueOnce({
+        session: { ...paperSession, messageCount: 2 },
+        messages: [
+          {
+            id: 40,
+            sessionId: paperSession.id,
+            turnId: "t-table",
+            role: "user",
+            content: "总结命名逻辑",
+            citations: [],
+            status: "completed",
+            toolCalls: [],
+            actions: [],
+            createdAt: "2026-12-03T00:00:00Z"
+          },
+          {
+            id: 41,
+            sessionId: paperSession.id,
+            turnId: "t-table",
+            role: "assistant",
+            content: markdownReply,
+            citations: [],
+            status: "completed",
+            toolCalls: [],
+            actions: [],
+            createdAt: "2026-12-03T00:00:00Z"
+          }
+        ]
+      });
+
+    render(
+      <AgentDrawer
+        open
+        docked={false}
+        width={460}
+        activeScope={{ scopeType: "paper", scopeId: 1, scopeLabel: "Attention Paper" }}
+        liveReaderContext={null}
+        askRequest={null}
+        onClose={vi.fn()}
+        onToggleDocked={vi.fn()}
+        onResizeWidth={vi.fn()}
+        onStreamingChange={vi.fn()}
+        onPendingActionsChange={vi.fn()}
+        onCitationClick={vi.fn()}
+        onActionApplied={vi.fn()}
+        setMessage={vi.fn()}
+      />
+    );
+
+    const textarea = await screen.findByRole("textbox", { name: "向 AI 助手提问" });
+    await user.type(textarea, "总结命名逻辑{Enter}");
+
+    const table = await screen.findByRole("table");
+    expect(table).toBeInTheDocument();
+    expect(table.querySelectorAll("thead th")).toHaveLength(4);
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(screen.getByText("Visual").tagName.toLowerCase()).toBe("strong");
+    expect(table.querySelectorAll(".katex")).toHaveLength(2);
+    expect(document.querySelector(".agent-message-content hr")).not.toBeNull();
   });
 
 });

@@ -338,3 +338,86 @@ def test_auto_routing_override_failover_and_translate_fast_slot(tmp_path, monkey
         fo_done = [d for name, d in fo_events if name == "turn_done"]
         assert fo_done and fo_done[0]["status"] == "completed"
         assert fo_done[0]["model"] == "backup-fallback"
+
+
+def test_explicit_translation_model_routing_export_and_provider_cleanup(tmp_path, monkeypatch):
+    monkeypatch.setenv("PAPER_AGENT_DATA_DIR", str(tmp_path / "app"))
+    from backend.app import main as main_module
+    from backend.app.agent import providers as providers_module
+
+    used_translate_models: list[str] = []
+
+    async def fake_chat(settings, messages, temperature=0.2):
+        used_translate_models.append(str(settings.get("model") or ""))
+        return ("译文结果", str(settings.get("provider") or "openai_compatible"), str(settings.get("model") or ""))
+
+    async def fake_chat_stream(settings, messages):
+        used_translate_models.append(str(settings.get("model") or ""))
+        yield "流式译文"
+
+    monkeypatch.setattr(main_module, "chat", fake_chat)
+    monkeypatch.setattr(main_module, "chat_stream", fake_chat_stream)
+    monkeypatch.setattr(providers_module, "chat", fake_chat)
+
+    with TestClient(main_module.app) as client:
+        p_fast = client.post(
+            "/agent/providers",
+            json={
+                "name": "Fast Provider",
+                "protocol": "openai_compatible",
+                "baseUrl": "https://fast.example/v1",
+                "apiKey": "sk-fast",
+                "defaultModel": "fast-chat",
+                "models": ["fast-chat"],
+            },
+        ).json()
+        p_tr = client.post(
+            "/agent/providers",
+            json={
+                "name": "Translate Provider",
+                "protocol": "openai_compatible",
+                "baseUrl": "https://tr.example/v1",
+                "apiKey": "sk-tr",
+                "defaultModel": "qwen-mt-turbo",
+                "models": ["qwen-mt-turbo", "qwen-mt-plus"],
+            },
+        ).json()
+
+        saved_routing = client.put(
+            "/agent/routing",
+            json={
+                "slots": {
+                    "fast": {"providerId": p_fast["id"], "model": "fast-chat"},
+                    "balanced": {"providerId": p_fast["id"], "model": "fast-chat"},
+                    "reasoning": {"providerId": p_fast["id"], "model": "fast-chat"},
+                },
+                "translation": {"providerId": p_tr["id"], "model": "qwen-mt-plus"},
+            },
+        )
+        assert saved_routing.status_code == 200
+        assert saved_routing.json()["translation"] == {"providerId": p_tr["id"], "model": "qwen-mt-plus"}
+
+        r1 = client.post("/papers/1/translate-selection", json={"text": "Attention is all you need"})
+        assert r1.status_code == 200
+        assert r1.json()["model"] == "qwen-mt-plus"
+
+        r2 = client.post("/papers/1/translate-selection/stream", json={"text": "Attention is all you need"})
+        assert r2.status_code == 200
+        assert '"model": "qwen-mt-plus"' in r2.text
+        assert used_translate_models == ["qwen-mt-plus", "qwen-mt-plus"]
+
+        exported = client.post("/agent/providers/export").json()
+        assert exported["routing"]["translation"] == {"providerId": p_tr["id"], "model": "qwen-mt-plus"}
+
+        # Clearing translation slot falls back to fast slot
+        cleared = client.put("/agent/routing", json={"translation": {"providerId": "", "model": ""}})
+        assert cleared.status_code == 200
+        assert cleared.json()["translation"] == {"providerId": "", "model": ""}
+        r3 = client.post("/papers/1/translate-selection", json={"text": "Hello"})
+        assert r3.status_code == 200
+        assert r3.json()["model"] == "fast-chat"
+
+        # Deleting provider referenced by translation clears dangling reference
+        client.put("/agent/routing", json={"translation": {"providerId": p_tr["id"], "model": "qwen-mt-turbo"}})
+        assert client.delete(f"/agent/providers/{p_tr['id']}").status_code == 200
+        assert client.get("/agent/routing").json()["translation"] == {"providerId": "", "model": ""}

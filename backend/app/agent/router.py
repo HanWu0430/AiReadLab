@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Request, UploadFile
 from fastapi.responses import PlainTextResponse, StreamingResponse
 
 from ..database import connect, get_setting, get_skills_dir, init_db, json_dump, upsert_setting
+
+logger = logging.getLogger(__name__)
+_SSE_KEEPALIVE_INTERVAL_SEC = 15.0
 from .actions import confirm_action_proposal, reject_action_proposal
 from .models import (
     AgentSettingsPayload,
@@ -53,7 +58,12 @@ from .providers import (
     test_provider_connection,
     update_provider,
 )
-from .runtime import run_agent_turn_stream
+from .runtime import (
+    is_turn_active,
+    request_cancel_session_turns,
+    run_agent_turn_stream,
+    wait_session_turns_finished,
+)
 from .sessions import (
     create_session,
     delete_session,
@@ -182,16 +192,56 @@ async def stream_agent_turn_endpoint(
         get_session(conn, session_id)
 
     async def event_generator():
-        async for event_type, data in run_agent_turn_stream(
-            session_id=session_id,
-            user_input=payload.input,
-            skill_id=payload.skillId,
-            approval_mode_override=payload.approvalMode,
-            model_selection_override=payload.modelSelection,
-            ephemeral_context=payload.ephemeralContext,
-            is_disconnected=request.is_disconnected,
-        ):
-            yield f"event: {event_type}\ndata: {json_dump(data)}\n\n"
+        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+        done_sentinel = ("_done", None)
+
+        async def _produce() -> None:
+            try:
+                async for event_type, data in run_agent_turn_stream(
+                    session_id=session_id,
+                    user_input=payload.input,
+                    skill_id=payload.skillId,
+                    approval_mode_override=payload.approvalMode,
+                    model_selection_override=payload.modelSelection,
+                    thinking_mode=payload.thinkingMode or "off",
+                    ephemeral_context=payload.ephemeralContext,
+                    is_disconnected=request.is_disconnected,
+                ):
+                    await queue.put(("event", (event_type, data)))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.exception("Unhandled error inside SSE agent turn stream (session_id=%s)", session_id)
+                await queue.put(("event", ("error", {"message": f"流式响应异常：{exc}", "recoverable": True})))
+            finally:
+                await queue.put(done_sentinel)
+
+        producer_task = asyncio.create_task(_produce())
+        try:
+            while True:
+                try:
+                    kind, item = await asyncio.wait_for(queue.get(), timeout=_SSE_KEEPALIVE_INTERVAL_SEC)
+                except asyncio.TimeoutError:
+                    try:
+                        if await request.is_disconnected():
+                            break
+                    except Exception:
+                        pass
+                    yield ": keepalive\n\n"
+                    continue
+                if kind == "_done":
+                    break
+                event_type, data = item
+                yield f"event: {event_type}\ndata: {json_dump(data)}\n\n"
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.exception("SSE turn dispatch/serialization failed (session_id=%s)", session_id)
+            yield f"event: error\ndata: {json_dump({'message': f'流式响应异常：{exc}', 'recoverable': True})}\n\n"
+        finally:
+            if not producer_task.done():
+                producer_task.cancel()
+            await asyncio.gather(producer_task, return_exceptions=True)
 
     return StreamingResponse(
         event_generator(),
@@ -201,6 +251,45 @@ async def stream_agent_turn_endpoint(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.post("/sessions/{session_id}/cancel")
+async def cancel_agent_session_turns_endpoint(session_id: str) -> dict[str, Any]:
+    init_db()
+    with connect() as conn:
+        get_session(conn, session_id)
+    cancelled_turns = request_cancel_session_turns(session_id)
+    await wait_session_turns_finished(session_id, timeout=0.6)
+    healed = 0
+    with connect() as conn:
+        stale_rows = conn.execute(
+            """
+            SELECT id, turn_id FROM agent_messages
+            WHERE session_id = ? AND role = 'assistant' AND status = 'streaming'
+            """,
+            (session_id,),
+        ).fetchall()
+        for row in stale_rows:
+            tid = str(row["turn_id"])
+            if not is_turn_active(tid):
+                conn.execute(
+                    "UPDATE agent_messages SET status = 'cancelled' WHERE id = ? AND status = 'streaming'",
+                    (int(row["id"]),),
+                )
+                conn.execute(
+                    """
+                    UPDATE agent_tool_calls
+                    SET status = 'cancelled', result_summary = COALESCE(NULLIF(result_summary, ''), '已手动停止')
+                    WHERE turn_id = ? AND status = 'running'
+                    """,
+                    (tid,),
+                )
+                healed += 1
+    return {
+        "cancelled": True,
+        "sessionId": session_id,
+        "cancelledTurns": cancelled_turns + healed,
+    }
 
 
 @router.post("/actions/{proposal_id}/confirm")
@@ -689,7 +778,10 @@ async def stream_add_papertable_columns_endpoint(
             ):
                 yield f"event: {event_type}\ndata: {json_dump(data)}\n\n"
             yield f"event: done\ndata: {json_dump({'tableId': table_id})}\n\n"
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
+            logger.exception("Unhandled error inside papertable column SSE stream (table_id=%s)", table_id)
             yield f"event: error\ndata: {json_dump({'message': str(exc)})}\n\n"
 
     return StreamingResponse(

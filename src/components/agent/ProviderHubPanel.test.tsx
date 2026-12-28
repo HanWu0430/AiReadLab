@@ -59,6 +59,7 @@ const initialRouting: LLMRoutingConfig = {
     balanced: { providerId: "p-deepseek", model: "deepseek-chat" },
     reasoning: { providerId: "p-deepseek", model: "deepseek-reasoner" }
   },
+  translation: { providerId: "", model: "" },
   fallbacks: []
 };
 
@@ -131,9 +132,41 @@ describe("ProviderHubPanel", () => {
       expect(mockAgentApi.saveRouting).toHaveBeenCalledWith(
         expect.objectContaining({
           autoRoutingEnabled: true,
+          translation: { providerId: "", model: "" },
           fallbacks: [{ providerId: "p-deepseek", model: "deepseek-chat" }]
         })
       )
     );
+  });
+
+  it("allows specifying a dedicated translation provider and model or following fast tier", async () => {
+    const user = userEvent.setup();
+    const setMessage = vi.fn();
+
+    render(<ProviderHubPanel setMessage={setMessage} />);
+
+    const trProviderSelect = await screen.findByLabelText("划词翻译供应商");
+    const trModelInput = screen.getByLabelText("划词翻译模型");
+    expect(trProviderSelect).toHaveValue("");
+    expect(trModelInput).toBeDisabled();
+
+    await user.selectOptions(trProviderSelect, "p-deepseek");
+    expect(trModelInput).toBeEnabled();
+    expect(trModelInput).toHaveValue("deepseek-chat");
+
+    await user.clear(trModelInput);
+    await user.type(trModelInput, "deepseek-reasoner");
+    await user.click(screen.getByRole("button", { name: /保存路由与回退配置/ }));
+
+    await waitFor(() =>
+      expect(mockAgentApi.saveRouting).toHaveBeenCalledWith(
+        expect.objectContaining({
+          translation: { providerId: "p-deepseek", model: "deepseek-reasoner" }
+        })
+      )
+    );
+
+    await user.selectOptions(trProviderSelect, "");
+    expect(trModelInput).toBeDisabled();
   });
 });

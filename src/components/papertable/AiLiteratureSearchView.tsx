@@ -42,6 +42,25 @@ type AiLiteratureSearchViewProps = {
   setMessage: (msg: string) => void;
 };
 
+function markMessageCancelled(msg: AgentMessage): AgentMessage {
+  return {
+    ...msg,
+    status: "cancelled",
+    error: null,
+    toolCalls: msg.toolCalls.map((tc) =>
+      tc.status === "running"
+        ? { ...tc, status: "cancelled", resultSummary: tc.resultSummary || "已手动停止" }
+        : tc
+    )
+  };
+}
+
+function healStaleStreamingMessages(items: AgentMessage[]): AgentMessage[] {
+  return items.map((m) =>
+    m.role === "assistant" && m.status === "streaming" ? markMessageCancelled(m) : m
+  );
+}
+
 export function AiLiteratureSearchView({
   pendingPapertableOpen,
   onLibraryChanged,
@@ -80,6 +99,7 @@ export function AiLiteratureSearchView({
   const [batchBusy, setBatchBusy] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  const activeTurnSessionIdRef = useRef<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const handledOpenIdRef = useRef<number | null>(null);
   const initializedRef = useRef(false);
@@ -119,6 +139,12 @@ export function AiLiteratureSearchView({
   }, [messages.length, streaming]);
 
   useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
     if (!sessionsMenuOpen) return;
     const onDown = (event: MouseEvent) => {
       const target = event.target as HTMLElement;
@@ -137,7 +163,7 @@ export function AiLiteratureSearchView({
       agentApi.getSessionMessages(sessionId),
       agentApi.listSessionPapertables(sessionId)
     ]);
-    setMessages(msgRes.messages);
+    setMessages(healStaleStreamingMessages(msgRes.messages));
     setModelSelection(msgRes.session.modelOverride || "auto");
     setSessions((prev) => prev.map((s) => (s.id === msgRes.session.id ? msgRes.session : s)));
 
@@ -353,6 +379,7 @@ export function AiLiteratureSearchView({
 
     const controller = new AbortController();
     abortRef.current = controller;
+    activeTurnSessionIdRef.current = sessionId;
 
     const updateAssistant = (updater: (msg: AgentMessage) => AgentMessage) => {
       setMessages((prev) =>
@@ -374,6 +401,9 @@ export function AiLiteratureSearchView({
           }
         },
         (evt) => {
+          if (controller.signal.aborted) {
+            return;
+          }
           if (evt.event === "turn_start") {
             updateAssistant((m) => ({ ...m, turnId: evt.data.turnId }));
           } else if (evt.event === "model_selected") {
@@ -465,6 +495,9 @@ export function AiLiteratureSearchView({
         },
         controller.signal
       );
+      if (controller.signal.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
 
       const [sessRes, msgRes, tableRes] = await Promise.all([
         agentApi.listSessions({ scopeType: "global", limit: 40 }),
@@ -472,15 +505,65 @@ export function AiLiteratureSearchView({
         agentApi.listSessionPapertables(sessionId)
       ]);
       setSessions(sessRes.items);
-      setMessages(msgRes.messages);
+      setMessages(healStaleStreamingMessages(msgRes.messages));
       setTables(tableRes.items);
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      updateAssistant((m) => ({ ...m, status: "error", error: msg }));
+      const cancelled =
+        controller.signal.aborted ||
+        (error instanceof DOMException && error.name === "AbortError");
+      if (cancelled) {
+        updateAssistant(markMessageCancelled);
+        try {
+          await Promise.race([
+            agentApi.cancelSessionTurn?.(sessionId) ?? Promise.resolve(null),
+            new Promise((resolve) => window.setTimeout(resolve, 800))
+          ]);
+          const [sessRes, msgRes, tableRes] = await Promise.all([
+            agentApi.listSessions({ scopeType: "global", limit: 40 }),
+            agentApi.getSessionMessages(sessionId),
+            agentApi.listSessionPapertables(sessionId)
+          ]);
+          setSessions(sessRes.items);
+          setMessages(healStaleStreamingMessages(msgRes.messages));
+          setTables(tableRes.items);
+        } catch {
+          // Keep optimistic cancelled message when sync fails after stop
+        }
+      } else {
+        const msg = error instanceof Error ? error.message : String(error);
+        updateAssistant((m) => ({
+          ...m,
+          status: "error",
+          error: msg,
+          toolCalls: m.toolCalls.map((tc) =>
+            tc.status === "running"
+              ? { ...tc, status: "error", resultSummary: tc.resultSummary || "执行中断" }
+              : tc
+          )
+        }));
+      }
     } finally {
       abortRef.current = null;
+      activeTurnSessionIdRef.current = null;
       setStreaming(false);
       setStatusText("");
+    }
+  }
+
+  function handleStop() {
+    const controller = abortRef.current;
+    if (!controller) {
+      return;
+    }
+    controller.abort();
+    const sid = activeTurnSessionIdRef.current ?? activeSessionId;
+    setMessages((prev) =>
+      prev.map((m) => (m.role === "assistant" && m.status === "streaming" ? markMessageCancelled(m) : m))
+    );
+    setStreaming(false);
+    setStatusText("");
+    if (sid) {
+      void agentApi.cancelSessionTurn?.(sid)?.catch(() => {});
     }
   }
 
@@ -766,6 +849,7 @@ export function AiLiteratureSearchView({
               <AgentMessageList
                 messages={messages}
                 statusText={statusText}
+                activeStreaming={streaming}
                 actionBusyId={actionBusyId}
                 onCitationClick={() => {}}
                 onConfirmAction={(id) => void handleConfirmAction(id)}
@@ -828,7 +912,7 @@ export function AiLiteratureSearchView({
                   <button
                     type="button"
                     className="agent-send-btn stop"
-                    onClick={() => abortRef.current?.abort()}
+                    onClick={handleStop}
                     title="停止生成"
                     aria-label="停止生成"
                   >

@@ -1327,6 +1327,27 @@ select:focus {
   color: var(--text-muted);
 }
 
+.agent-message .markdown-preview hr {
+  border-top-color: var(--line);
+}
+
+.agent-message .markdown-preview .markdown-table-wrap {
+  border-color: var(--line);
+  background: var(--surface);
+}
+
+.agent-message .markdown-preview th {
+  background: var(--surface-soft);
+  color: var(--text);
+  border-bottom-color: var(--line-strong);
+}
+
+.agent-message .markdown-preview th:not(:last-child),
+.agent-message .markdown-preview td:not(:last-child),
+.agent-message .markdown-preview tbody tr:not(:last-child) td {
+  border-color: var(--line);
+}
+
 /* Lightweight Shimmer Tool Timeline (No boxy gray container) */
 .agent-tool-timeline {
   border: none;

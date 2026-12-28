@@ -1,7 +1,9 @@
 import katex from "katex";
 import { useMemo } from "react";
 import type React from "react";
-import type { MarkdownBlock } from "../ui-types";
+import type { MarkdownBlock, MarkdownTableAlignment } from "../ui-types";
+
+const HORIZONTAL_RULE_RE = /^(?:(-)(?:\s*-){2,}|(\*)(?:\s*\*){2,}|(_)(?:\s*_){2,})$/;
 
 /**
  * Renders an inline citation marker such as `[1]`, `[1, 3]`, `[^2]` or `【4】`.
@@ -66,6 +68,44 @@ export function MarkdownContent({
             );
           case "math":
             return renderMathNode(block.text, true, `math-block-${index}`, highlightText);
+          case "table":
+            return (
+              <div key={index} className="markdown-table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      {block.headers.map((header, cellIndex) => {
+                        const align = block.alignments[cellIndex];
+                        return (
+                          <th key={cellIndex} style={align ? { textAlign: align } : undefined}>
+                            {header ? renderInline(header) : null}
+                          </th>
+                        );
+                      })}
+                    </tr>
+                  </thead>
+                  {block.rows.length > 0 && (
+                    <tbody>
+                      {block.rows.map((row, rowIndex) => (
+                        <tr key={rowIndex}>
+                          {block.headers.map((_, cellIndex) => {
+                            const align = block.alignments[cellIndex];
+                            const cell = row[cellIndex] ?? "";
+                            return (
+                              <td key={cellIndex} style={align ? { textAlign: align } : undefined}>
+                                {cell ? renderInline(cell) : null}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  )}
+                </table>
+              </div>
+            );
+          case "hr":
+            return <hr key={index} />;
           case "paragraph":
             return <p key={index}>{renderInline(block.text)}</p>;
           default:
@@ -130,6 +170,242 @@ function renderMathNode(
   );
 }
 
+function isEscapedAt(text: string, index: number): boolean {
+  let backslashes = 0;
+  for (let i = index - 1; i >= 0 && text[i] === "\\"; i -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
+function findInlineMathClose(text: string, openIndex: number): number {
+  if (text[openIndex] !== "$" || text[openIndex + 1] === "$" || isEscapedAt(text, openIndex)) {
+    return -1;
+  }
+  if (/\s/.test(text[openIndex + 1] ?? " ")) {
+    return -1;
+  }
+  for (let j = openIndex + 1; j < text.length; j += 1) {
+    const ch = text[j];
+    if (ch === "\n" || ch === "`") {
+      return -1;
+    }
+    if (ch === "\\" && j + 1 < text.length) {
+      j += 1;
+      continue;
+    }
+    if (ch === "$") {
+      if (text[j + 1] !== "$" && !/\d/.test(text[j + 1] ?? "")) {
+        return j;
+      }
+      return -1;
+    }
+  }
+  return -1;
+}
+
+function matchDisplayMathLine(
+  trimmed: string
+): { kind: "single"; text: string } | { kind: "open"; delimiter: "$$" | "\\["; firstLine: string | null } | null {
+  const singleLineDollarMath = /^\$\$([\s\S]+?)\$\$$/.exec(trimmed);
+  if (singleLineDollarMath && !singleLineDollarMath[1].includes("$$")) {
+    const expr = singleLineDollarMath[1].trim();
+    return expr ? { kind: "single", text: expr } : null;
+  }
+
+  const singleLineBracketMath = /^\\\[([\s\S]+?)\\\]$/.exec(trimmed);
+  if (singleLineBracketMath) {
+    const expr = singleLineBracketMath[1].trim();
+    return expr ? { kind: "single", text: expr } : null;
+  }
+
+  if (trimmed === "$$" || trimmed.startsWith("$$")) {
+    const rest = trimmed.slice(2).trim();
+    if (!rest.includes("$$")) {
+      return { kind: "open", delimiter: "$$", firstLine: rest || null };
+    }
+  }
+
+  if (trimmed === "\\[" || trimmed.startsWith("\\[")) {
+    const rest = trimmed.slice(2).trim();
+    if (!rest.includes("\\]")) {
+      return { kind: "open", delimiter: "\\[", firstLine: rest || null };
+    }
+  }
+
+  return null;
+}
+
+function splitTableRowCells(rawLine: string): { cells: string[]; hasPipe: boolean } {
+  const trimmed = rawLine.trim();
+  if (!trimmed.includes("|")) {
+    return { cells: [trimmed], hasPipe: false };
+  }
+
+  const hasLeadingPipe = trimmed.startsWith("|");
+  const hasTrailingPipe =
+    trimmed.length > (hasLeadingPipe ? 1 : 0) &&
+    trimmed.endsWith("|") &&
+    !isEscapedAt(trimmed, trimmed.length - 1);
+  const start = hasLeadingPipe ? 1 : 0;
+  const end = hasTrailingPipe ? trimmed.length - 1 : trimmed.length;
+  const inner = trimmed.slice(start, end);
+
+  const cells: string[] = [];
+  let current = "";
+  let foundUnquotedPipe = hasLeadingPipe || hasTrailingPipe;
+  let i = 0;
+
+  while (i < inner.length) {
+    const ch = inner[i];
+
+    // Preserve escaped sequences; keep \| intact inside math spans while unescaping \| outside math/code.
+    if (ch === "\\" && i + 1 < inner.length) {
+      if (inner[i + 1] === "|") {
+        current += "|";
+        i += 2;
+        continue;
+      }
+      if (inner[i + 1] === "(") {
+        const close = inner.indexOf("\\)", i + 2);
+        if (close > i + 2) {
+          current += inner.slice(i, close + 2);
+          i = close + 2;
+          continue;
+        }
+      }
+      current += inner.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+
+    if (ch === "`") {
+      let tickLen = 0;
+      while (inner[i + tickLen] === "`") {
+        tickLen += 1;
+      }
+      let j = i + tickLen;
+      let close = -1;
+      while (j < inner.length) {
+        if (inner[j] === "`") {
+          let run = 0;
+          while (inner[j + run] === "`") {
+            run += 1;
+          }
+          if (run === tickLen) {
+            close = j;
+            break;
+          }
+          j += run;
+          continue;
+        }
+        j += 1;
+      }
+      if (close !== -1) {
+        current += inner.slice(i, close + tickLen);
+        i = close + tickLen;
+        continue;
+      }
+      current += inner.slice(i, i + tickLen);
+      i += tickLen;
+      continue;
+    }
+
+    if (ch === "$") {
+      if (inner[i + 1] === "$") {
+        const close = inner.indexOf("$$", i + 2);
+        if (close > i + 2) {
+          current += inner.slice(i, close + 2);
+          i = close + 2;
+          continue;
+        }
+      } else {
+        const close = findInlineMathClose(inner, i);
+        if (close > i + 1 && isLikelyInlineMath(inner.slice(i + 1, close))) {
+          current += inner.slice(i, close + 1);
+          i = close + 1;
+          continue;
+        }
+      }
+    }
+
+    if (ch === "|") {
+      foundUnquotedPipe = true;
+      cells.push(current.trim());
+      current = "";
+      i += 1;
+      continue;
+    }
+
+    current += ch;
+    i += 1;
+  }
+
+  cells.push(current.trim());
+  return { cells, hasPipe: foundUnquotedPipe };
+}
+
+function isTableInterruptingLine(line: string, trimmed: string): boolean {
+  if (!trimmed || trimmed.startsWith("```") || matchDisplayMathLine(trimmed)) {
+    return true;
+  }
+  if (/^(#{1,6})\s+(.+)$/.test(line) || HORIZONTAL_RULE_RE.test(trimmed)) {
+    return true;
+  }
+  return /^>\s?(.*)$/.test(line) || /^[-*]\s+(.+)$/.test(line) || /^\d+[.)]\s+(.+)$/.test(line);
+}
+
+function parseTableHeaderRow(line: string, trimmed: string): string[] | null {
+  if (!trimmed || !trimmed.includes("|") || isTableInterruptingLine(line, trimmed)) {
+    return null;
+  }
+  const { cells, hasPipe } = splitTableRowCells(trimmed);
+  if (!hasPipe || cells.length === 0) {
+    return null;
+  }
+  if (cells.length === 1 && !cells[0]) {
+    return null;
+  }
+  return cells;
+}
+
+function parseTableDelimiterRow(rawLine: string): MarkdownTableAlignment[] | null {
+  const trimmed = rawLine.trim();
+  if (!trimmed || !trimmed.includes("|")) {
+    return null;
+  }
+  const { cells, hasPipe } = splitTableRowCells(trimmed);
+  if (!hasPipe || cells.length === 0) {
+    return null;
+  }
+  const alignments: MarkdownTableAlignment[] = [];
+  for (const cell of cells) {
+    if (!/^:?-{1,}:?$/.test(cell)) {
+      return null;
+    }
+    const left = cell.startsWith(":");
+    const right = cell.endsWith(":");
+    alignments.push(left && right ? "center" : left ? "left" : right ? "right" : null);
+  }
+  return alignments;
+}
+
+function parseTableBodyRow(rawLine: string, colCount: number): string[] | null {
+  const trimmed = rawLine.trim();
+  if (!trimmed.includes("|")) {
+    return null;
+  }
+  const { cells, hasPipe } = splitTableRowCells(trimmed);
+  if (!hasPipe) {
+    return null;
+  }
+  const normalized = cells.slice(0, colCount);
+  while (normalized.length < colCount) {
+    normalized.push("");
+  }
+  return normalized;
+}
+
 export function parseMarkdownBlocks(content: string): MarkdownBlock[] {
   const lines = content.replace(/\r\n?/g, "\n").split("\n");
   const blocks: MarkdownBlock[] = [];
@@ -160,7 +436,8 @@ export function parseMarkdownBlocks(content: string): MarkdownBlock[] {
     }
   };
 
-  for (const rawLine of lines) {
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i];
     const line = rawLine.trimEnd();
     const trimmed = line.trim();
 
@@ -199,46 +476,19 @@ export function parseMarkdownBlocks(content: string): MarkdownBlock[] {
       continue;
     }
 
-    const singleLineDollarMath = /^\$\$([\s\S]+?)\$\$$/.exec(trimmed);
-    if (singleLineDollarMath && !singleLineDollarMath[1].includes("$$")) {
+    const displayMath = matchDisplayMathLine(trimmed);
+    if (displayMath) {
       flushParagraph();
       flushList();
-      const expr = singleLineDollarMath[1].trim();
-      if (expr) {
-        blocks.push({ type: "math", text: expr });
+      if (displayMath.kind === "single") {
+        blocks.push({ type: "math", text: displayMath.text });
+      } else {
+        math = {
+          delimiter: displayMath.delimiter,
+          lines: displayMath.firstLine ? [displayMath.firstLine] : []
+        };
       }
       continue;
-    }
-
-    const singleLineBracketMath = /^\\\[([\s\S]+?)\\\]$/.exec(trimmed);
-    if (singleLineBracketMath) {
-      flushParagraph();
-      flushList();
-      const expr = singleLineBracketMath[1].trim();
-      if (expr) {
-        blocks.push({ type: "math", text: expr });
-      }
-      continue;
-    }
-
-    if (trimmed === "$$" || trimmed.startsWith("$$")) {
-      const rest = trimmed.slice(2).trim();
-      if (!rest.includes("$$")) {
-        flushParagraph();
-        flushList();
-        math = { delimiter: "$$", lines: rest ? [rest] : [] };
-        continue;
-      }
-    }
-
-    if (trimmed === "\\[" || trimmed.startsWith("\\[")) {
-      const rest = trimmed.slice(2).trim();
-      if (!rest.includes("\\]")) {
-        flushParagraph();
-        flushList();
-        math = { delimiter: "\\[", lines: rest ? [rest] : [] };
-        continue;
-      }
     }
 
     if (!trimmed) {
@@ -252,6 +502,38 @@ export function parseMarkdownBlocks(content: string): MarkdownBlock[] {
       flushList();
       blocks.push({ type: "heading", level: heading[1].length, text: heading[2].trim() });
       continue;
+    }
+    if (HORIZONTAL_RULE_RE.test(trimmed)) {
+      flushParagraph();
+      flushList();
+      blocks.push({ type: "hr" });
+      continue;
+    }
+    if (i + 1 < lines.length) {
+      const headers = parseTableHeaderRow(line, trimmed);
+      const alignments = headers ? parseTableDelimiterRow(lines[i + 1]) : null;
+      if (headers && alignments && headers.length === alignments.length) {
+        flushParagraph();
+        flushList();
+        const rows: string[][] = [];
+        let rowIndex = i + 2;
+        while (rowIndex < lines.length) {
+          const rowLine = lines[rowIndex].trimEnd();
+          const rowTrimmed = rowLine.trim();
+          if (isTableInterruptingLine(rowLine, rowTrimmed)) {
+            break;
+          }
+          const parsedRow = parseTableBodyRow(rowLine, headers.length);
+          if (!parsedRow) {
+            break;
+          }
+          rows.push(parsedRow);
+          rowIndex += 1;
+        }
+        blocks.push({ type: "table", headers, alignments, rows });
+        i = rowIndex - 1;
+        continue;
+      }
     }
     const quote = /^>\s?(.*)$/.exec(line);
     if (quote) {
@@ -303,6 +585,10 @@ export function parseMarkdownBlocks(content: string): MarkdownBlock[] {
       case "code":
       case "math":
         return Boolean(block.text.trim());
+      case "table":
+        return block.headers.length > 0;
+      case "hr":
+        return true;
       default:
         return false;
     }
@@ -350,7 +636,7 @@ export function renderInlineMarkdown(
     }
 
     // 2. Display math inline: $$...$$
-    if (text[i] === "$" && text[i + 1] === "$" && text[i - 1] !== "\\") {
+    if (text[i] === "$" && text[i + 1] === "$" && !isEscapedAt(text, i)) {
       const close = text.indexOf("$$", i + 2);
       if (close > i + 2) {
         const expr = text.slice(i + 2, close).trim();
@@ -395,24 +681,8 @@ export function renderInlineMarkdown(
     }
 
     // 5. Inline math: $...$ (single line, no leading/trailing space, not followed by digit, never crossing `)
-    if (text[i] === "$" && text[i + 1] !== "$" && text[i - 1] !== "\\" && !/\s/.test(text[i + 1] ?? " ")) {
-      let close = -1;
-      for (let j = i + 1; j < text.length; j += 1) {
-        const ch = text[j];
-        if (ch === "\n" || ch === "`") {
-          break;
-        }
-        if (ch === "\\" && j + 1 < text.length) {
-          j += 1;
-          continue;
-        }
-        if (ch === "$") {
-          if (text[j + 1] !== "$" && !/\d/.test(text[j + 1] ?? "")) {
-            close = j;
-          }
-          break;
-        }
-      }
+    if (text[i] === "$") {
+      const close = findInlineMathClose(text, i);
       if (close > i + 1) {
         const expr = text.slice(i + 1, close);
         if (isLikelyInlineMath(expr)) {
@@ -479,6 +749,18 @@ export function renderInlineMarkdown(
           </a>
         );
         i += linkMatch[0].length;
+        plainStart = i;
+        continue;
+      }
+    }
+
+    // 10. Line break tag: <br>, <br/>, <br /> (commonly emitted inside Markdown table cells)
+    if (text[i] === "<") {
+      const brMatch = /^<br\s*\/?>/i.exec(text.slice(i));
+      if (brMatch) {
+        flushPlain(i);
+        parts.push(<br key={`${i}-br`} />);
+        i += brMatch[0].length;
         plainStart = i;
         continue;
       }

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import threading
 import time
 import uuid
 from typing import Any, AsyncIterator, Awaitable, Callable
@@ -10,7 +12,7 @@ from ..database import connect, get_data_dir, json_dump, now_iso
 from ..llm import DEFAULT_LLM_SETTINGS, LLMError
 from ..secrets import load_settings_with_secrets
 from .actions import create_action_proposal, execute_and_record_auto_action
-from .llm_adapter import LLMDeltaEvent, LLMTurnResult, ToolCallRequest, stream_llm_turn
+from .llm_adapter import LLMDeltaEvent, LLMReasoningDeltaEvent, LLMTurnResult, ToolCallRequest, stream_llm_turn
 from .models import EphemeralContextPayload
 from .providers import ResolvedModelCandidate, resolve_model_candidates
 from .sessions import (
@@ -27,6 +29,251 @@ from .tools.registry import ToolContext, ToolRegistry, ToolResult, ToolSpec, bui
 
 
 SSEEvent = tuple[str, dict[str, Any]]
+
+logger = logging.getLogger(__name__)
+
+_ACTIVE_TURNS: dict[str, dict[str, Any]] = {}
+_ACTIVE_SESSION_TURNS: dict[str, set[str]] = {}
+
+
+class _TurnCancelledSignal(BaseException):
+    """Internal signal raised immediately when a turn is cancelled or the client disconnects."""
+
+
+def is_turn_active(turn_id: str) -> bool:
+    entry = _ACTIVE_TURNS.get(turn_id)
+    return bool(entry and not entry["cancel_event"].is_set())
+
+
+def request_cancel_session_turns(session_id: str) -> int:
+    turn_ids = list(_ACTIVE_SESSION_TURNS.get(session_id) or ())
+    cancelled_count = 0
+    try:
+        current_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        current_loop = None
+    for tid in turn_ids:
+        entry = _ACTIVE_TURNS.get(tid)
+        if not entry:
+            continue
+        ev: asyncio.Event = entry["cancel_event"]
+        if not ev.is_set():
+            target_loop = entry.get("loop")
+            if target_loop is not None and target_loop is not current_loop and target_loop.is_running():
+                target_loop.call_soon_threadsafe(ev.set)
+            else:
+                ev.set()
+            cancelled_count += 1
+    return cancelled_count
+
+
+async def wait_session_turns_finished(session_id: str, timeout: float = 0.6) -> None:
+    turn_ids = list(_ACTIVE_SESSION_TURNS.get(session_id) or ())
+    entries = [_ACTIVE_TURNS[tid] for tid in turn_ids if tid in _ACTIVE_TURNS]
+    if not entries:
+        return
+    try:
+        current_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        current_loop = None
+
+    same_loop_events = [
+        e["done_event"] for e in entries if e.get("loop") is current_loop
+    ]
+    cross_loop_events = [
+        e["done_thread_event"] for e in entries if e.get("loop") is not current_loop
+    ]
+    if same_loop_events:
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*(ev.wait() for ev in same_loop_events), return_exceptions=True),
+                timeout=timeout,
+            )
+        except asyncio.TimeoutError:
+            pass
+    if cross_loop_events:
+        deadline = time.monotonic() + timeout
+        while any(not ev.is_set() for ev in cross_loop_events) and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+
+
+def _register_active_turn(
+    session_id: str,
+    turn_id: str,
+    cancel_event: asyncio.Event,
+    done_event: asyncio.Event,
+    done_thread_event: threading.Event,
+) -> None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    _ACTIVE_TURNS[turn_id] = {
+        "session_id": session_id,
+        "loop": loop,
+        "cancel_event": cancel_event,
+        "done_event": done_event,
+        "done_thread_event": done_thread_event,
+    }
+    _ACTIVE_SESSION_TURNS.setdefault(session_id, set()).add(turn_id)
+
+
+def _unregister_active_turn(
+    session_id: str,
+    turn_id: str,
+    done_event: asyncio.Event,
+    done_thread_event: threading.Event,
+) -> None:
+    _ACTIVE_TURNS.pop(turn_id, None)
+    turns = _ACTIVE_SESSION_TURNS.get(session_id)
+    if turns is not None:
+        turns.discard(turn_id)
+        if not turns:
+            _ACTIVE_SESSION_TURNS.pop(session_id, None)
+    done_event.set()
+    done_thread_event.set()
+
+
+def _mark_tool_call_cancelled(tool_row_id: int, started_mono: float) -> int:
+    duration_ms = int((time.monotonic() - started_mono) * 1000)
+    with connect() as conn:
+        conn.execute(
+            """
+            UPDATE agent_tool_calls
+            SET status = 'cancelled', result_summary = COALESCE(NULLIF(result_summary, ''), '已手动停止'), duration_ms = ?
+            WHERE id = ? AND status = 'running'
+            """,
+            (duration_ms, tool_row_id),
+        )
+    return duration_ms
+
+
+def _persist_turn_final_state(
+    *,
+    session_id: str,
+    turn_id: str,
+    assistant_msg_id: int,
+    accumulated_answer_parts: list[str],
+    accumulated_reasoning_parts: list[str],
+    active_skill_id: str | None,
+    all_citations: list[dict[str, Any]],
+    all_suggestions: list[str],
+    final_provider: str,
+    final_model: str,
+    final_status: str,
+    error_message: str | None,
+) -> None:
+    final_content = "".join(accumulated_answer_parts).strip()
+    final_reasoning = "\n\n".join(p for p in accumulated_reasoning_parts if p.strip()).strip()
+    finish_now = now_iso()
+
+    with connect() as conn:
+        conn.execute(
+            """
+            UPDATE agent_messages
+            SET content = ?, reasoning = ?, active_skill_id = ?, citations_json = ?, suggestions_json = ?,
+                provider = ?, model = ?, status = ?, error = ?
+            WHERE id = ?
+            """,
+            (
+                final_content,
+                final_reasoning,
+                active_skill_id,
+                json_dump(all_citations),
+                json_dump(all_suggestions),
+                final_provider,
+                final_model,
+                final_status,
+                error_message,
+                assistant_msg_id,
+            ),
+        )
+        if final_status in {"cancelled", "error"}:
+            fallback_summary = "已手动停止" if final_status == "cancelled" else "执行中断"
+            conn.execute(
+                """
+                UPDATE agent_tool_calls
+                SET status = ?, result_summary = COALESCE(NULLIF(result_summary, ''), ?)
+                WHERE turn_id = ? AND status = 'running'
+                """,
+                ("cancelled" if final_status == "cancelled" else "error", fallback_summary, turn_id),
+            )
+        conn.execute("UPDATE agent_sessions SET updated_at = ? WHERE id = ?", (finish_now, session_id))
+        if final_status == "completed":
+            compact_session_memory_if_needed(conn, session_id)
+
+
+async def _check_cancelled(
+    cancel_event: asyncio.Event,
+    is_disconnected: Callable[[], Awaitable[bool]] | None,
+) -> bool:
+    if cancel_event.is_set():
+        return True
+    if is_disconnected is not None:
+        try:
+            if await is_disconnected():
+                cancel_event.set()
+                return True
+        except Exception:
+            pass
+    return False
+
+
+async def _iter_stream_cancellable(
+    stream: AsyncIterator[Any],
+    *,
+    cancel_event: asyncio.Event,
+    is_disconnected: Callable[[], Awaitable[bool]] | None = None,
+    poll_interval: float = 0.25,
+) -> AsyncIterator[Any]:
+    """Yield items from an async stream, cancelling promptly on cancel_event or client disconnect."""
+    it = stream.__aiter__()
+    cancel_task = asyncio.create_task(cancel_event.wait())
+    next_task: asyncio.Task[Any] | None = None
+    closed_by_gen_exit = False
+    try:
+        while True:
+            if await _check_cancelled(cancel_event, is_disconnected):
+                raise _TurnCancelledSignal()
+            next_task = asyncio.create_task(it.__anext__())
+            while not next_task.done():
+                await asyncio.wait(
+                    {next_task, cancel_task},
+                    timeout=poll_interval if is_disconnected is not None else None,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if cancel_event.is_set() or (
+                    not next_task.done() and await _check_cancelled(cancel_event, is_disconnected)
+                ):
+                    next_task.cancel()
+                    try:
+                        await next_task
+                    except (asyncio.CancelledError, StopAsyncIteration, Exception):
+                        pass
+                    raise _TurnCancelledSignal()
+                if next_task.done():
+                    break
+            try:
+                item = next_task.result()
+            except StopAsyncIteration:
+                break
+            finally:
+                next_task = None
+            yield item
+    except GeneratorExit:
+        closed_by_gen_exit = True
+        raise
+    finally:
+        cancel_task.cancel()
+        if next_task is not None and not next_task.done():
+            next_task.cancel()
+        if not closed_by_gen_exit:
+            aclose = getattr(it, "aclose", None)
+            if callable(aclose):
+                try:
+                    await aclose()
+                except Exception:
+                    pass
 
 
 def _resolve_pdf_path_for_context(paper_id: int | None, file_id: int | None) -> str | None:
@@ -368,6 +615,40 @@ def _dedupe_citations(existing: list[dict[str, Any]], incoming: list[dict[str, A
     return added
 
 
+def _heal_orphaned_streaming_messages_best_effort(session_id: str, *, error_message: str) -> None:
+    """Mark abandoned streaming assistant rows as errored if a turn fails before completion."""
+    try:
+        with connect() as conn:
+            stale_rows = conn.execute(
+                """
+                SELECT id, turn_id FROM agent_messages
+                WHERE session_id = ? AND role = 'assistant' AND status = 'streaming'
+                """,
+                (session_id,),
+            ).fetchall()
+            for row in stale_rows:
+                tid = str(row["turn_id"])
+                if not is_turn_active(tid):
+                    conn.execute(
+                        """
+                        UPDATE agent_messages
+                        SET status = 'error', error = COALESCE(NULLIF(error, ''), ?)
+                        WHERE id = ? AND status = 'streaming'
+                        """,
+                        (error_message, int(row["id"])),
+                    )
+                    conn.execute(
+                        """
+                        UPDATE agent_tool_calls
+                        SET status = 'error', result_summary = COALESCE(NULLIF(result_summary, ''), '执行中断')
+                        WHERE turn_id = ? AND status = 'running'
+                        """,
+                        (tid,),
+                    )
+    except Exception:
+        logger.exception("Failed best-effort healing for orphaned streaming message (session_id=%s)", session_id)
+
+
 async def run_agent_turn_stream(
     *,
     session_id: str,
@@ -375,10 +656,46 @@ async def run_agent_turn_stream(
     skill_id: str | None = None,
     approval_mode_override: str | None = None,
     model_selection_override: str | None = None,
+    thinking_mode: str = "off",
     ephemeral_context: EphemeralContextPayload | dict[str, Any] | None = None,
     is_disconnected: Callable[[], Awaitable[bool]] | None = None,
     registry: ToolRegistry | None = None,
 ) -> AsyncIterator[SSEEvent]:
+    """Run one agent turn stream, guaranteeing uncaught setup/teardown errors emit an SSE error event."""
+    try:
+        async for event_type, data in _run_agent_turn_stream_impl(
+            session_id=session_id,
+            user_input=user_input,
+            skill_id=skill_id,
+            approval_mode_override=approval_mode_override,
+            model_selection_override=model_selection_override,
+            thinking_mode=thinking_mode,
+            ephemeral_context=ephemeral_context,
+            is_disconnected=is_disconnected,
+            registry=registry,
+        ):
+            yield (event_type, data)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.exception("Unhandled exception in run_agent_turn_stream (session_id=%s)", session_id)
+        _heal_orphaned_streaming_messages_best_effort(session_id, error_message=str(exc))
+        yield ("error", {"message": f"助手执行异常：{exc}", "recoverable": True})
+
+
+async def _run_agent_turn_stream_impl(
+    *,
+    session_id: str,
+    user_input: str,
+    skill_id: str | None = None,
+    approval_mode_override: str | None = None,
+    model_selection_override: str | None = None,
+    thinking_mode: str = "off",
+    ephemeral_context: EphemeralContextPayload | dict[str, Any] | None = None,
+    is_disconnected: Callable[[], Awaitable[bool]] | None = None,
+    registry: ToolRegistry | None = None,
+) -> AsyncIterator[SSEEvent]:
+    effective_thinking_mode = thinking_mode if thinking_mode in {"auto", "on", "off"} else "off"
     clean_input = (user_input or "").strip()
     if not clean_input:
         yield ("error", {"message": "请输入要发送给助手的消息。", "recoverable": True})
@@ -524,6 +841,7 @@ async def run_agent_turn_stream(
     all_papertables: list[dict[str, Any]] = []
     all_suggestions: list[str] = []
     accumulated_answer_parts: list[str] = []
+    accumulated_reasoning_parts: list[str] = []
     seen_tool_signatures: set[str] = set()
     turn_auto_parsed_paper_ids: set[int] = set()
     final_provider = active_candidate.provider_name
@@ -554,419 +872,563 @@ async def run_agent_turn_stream(
     error_message: str | None = None
     needs_final_synthesis = False
     last_openai_tools: list[dict[str, Any]] = []
+    finalized = False
+    active_step_deltas: list[str] = []
+    active_step_reasoning_deltas: list[str] = []
+
+    cancel_event = asyncio.Event()
+    done_event = asyncio.Event()
+    done_thread_event = threading.Event()
+    _register_active_turn(session_id, turn_id, cancel_event, done_event, done_thread_event)
 
     try:
-        step = 0
-        while step < max_steps:
-            step += 1
-            step_count = step
-            if is_disconnected and await is_disconnected():
-                cancelled = True
-                break
-
-            extra_custom_specs = _build_custom_script_tool_specs(active_skill) if active_skill else []
-            resolved_specs = tool_registry.resolve(
-                scope_type=session["scopeType"],
-                knowledge_mode_enabled=True,
-                active_skill=active_skill,
-                extra_specs=extra_custom_specs,
-                max_tools=16,
-            )
-            spec_by_name = {spec.name: spec for spec in resolved_specs}
-            openai_tools = [spec.to_openai_schema() for spec in resolved_specs]
-            last_openai_tools = openai_tools
-
-            if step == 1:
-                yield ("status", {"phase": "thinking", "text": "正在分析问题并规划步骤...", "step": step})
-
-            turn_result: LLMTurnResult | None = None
-            step_deltas: list[str] = []
-            # Failover loop across resolved primary + fallback candidates
-            last_llm_error: LLMError | None = None
-            while active_candidate_idx < len(model_candidates):
-                candidate = model_candidates[active_candidate_idx]
-                step_deltas = []
-                turn_result = None
-                try:
-                    async for event in stream_llm_turn(
-                        candidate.llm_settings,
-                        llm_messages,
-                        tools=openai_tools,
-                        tool_mode=tool_mode,
-                    ):
-                        if is_disconnected and await is_disconnected():
-                            cancelled = True
-                            break
-                        if isinstance(event, LLMDeltaEvent):
-                            if event.text:
-                                step_deltas.append(event.text)
-                                yield ("delta", {"text": event.text})
-                        elif isinstance(event, LLMTurnResult):
-                            turn_result = event
-                    final_provider = candidate.provider_name
-                    final_model = (turn_result.model if turn_result and turn_result.model else candidate.model)
-                    last_llm_error = None
-                    break
-                except LLMError as exc:
-                    last_llm_error = exc
-                    # Only failover cleanly if no partial text delta was emitted yet
-                    if step_deltas or active_candidate_idx + 1 >= len(model_candidates):
-                        raise
-                    active_candidate_idx += 1
-                    next_cand = model_candidates[active_candidate_idx]
-                    used_fallback = True
-                    yield (
-                        "status",
-                        {
-                            "phase": "failover",
-                            "text": f"线路「{candidate.provider_name} / {candidate.model}」调用失败，已自动切换至备用线路「{next_cand.provider_name} / {next_cand.model}」",
-                            "step": step,
-                        },
-                    )
-                    yield (
-                        "model_selected",
-                        {
-                            "providerId": next_cand.provider_id,
-                            "providerName": next_cand.provider_name,
-                            "model": next_cand.model,
-                            "tier": next_cand.tier,
-                            "reason": f"主线路失败（{str(exc)[:80]}），已自动回退",
-                            "isFallback": True,
-                        },
-                    )
-            if last_llm_error is not None:
-                raise last_llm_error
-
-            if cancelled:
-                if step_deltas:
-                    accumulated_answer_parts.append("".join(step_deltas))
-                break
-
-            if turn_result is None:
-                break
-
-            final_model = turn_result.model or final_model
-            used_fallback = used_fallback or turn_result.used_fallback
-
-            step_text = turn_result.content or "".join(step_deltas)
-            if not turn_result.tool_calls:
-                if step_text.strip():
-                    accumulated_answer_parts.append(step_text)
-                elif step > 1:
-                    needs_final_synthesis = True
-                break
-
-            if step_deltas:
-                accumulated_answer_parts.append("".join(step_deltas) + "\n\n")
-                yield ("delta", {"text": "\n\n"})
-
-            llm_messages.append(
-                {
-                    "role": "assistant",
-                    "content": step_text,
-                    "tool_calls": [
-                        {
-                            "id": tc.id,
-                            "type": "function",
-                            "function": {
-                                "name": tc.name,
-                                "arguments": tc.raw_arguments or json.dumps(tc.arguments, ensure_ascii=False),
-                            },
-                        }
-                        for tc in turn_result.tool_calls
-                    ],
-                }
-            )
-
-            # Execute each requested tool sequentially to preserve DB consistency and clear streaming timeline
-            for tc in turn_result.tool_calls:
-                if is_disconnected and await is_disconnected():
+        try:
+            step = 0
+            while step < max_steps:
+                step += 1
+                step_count = step
+                if await _check_cancelled(cancel_event, is_disconnected):
                     cancelled = True
                     break
-                spec = spec_by_name.get(tc.name)
-                label = (spec.label if spec and spec.label else tc.name)
-                yield (
-                    "tool_call_start",
-                    {
-                        "callId": tc.id,
-                        "toolName": tc.name,
-                        "label": label,
-                        "arguments": tc.arguments,
-                    },
+
+                extra_custom_specs = _build_custom_script_tool_specs(active_skill) if active_skill else []
+                resolved_specs = tool_registry.resolve(
+                    scope_type=session["scopeType"],
+                    knowledge_mode_enabled=True,
+                    active_skill=active_skill,
+                    extra_specs=extra_custom_specs,
+                    max_tools=16,
                 )
+                spec_by_name = {spec.name: spec for spec in resolved_specs}
+                openai_tools = [spec.to_openai_schema() for spec in resolved_specs]
+                last_openai_tools = openai_tools
 
-                started_mono = time.monotonic()
-                with connect() as conn:
-                    tc_cur = conn.execute(
-                        """
-                        INSERT INTO agent_tool_calls(
-                            session_id, message_id, turn_id, call_id, tool_name,
-                            arguments_json, status, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, 'running', ?)
-                        """,
-                        (session_id, assistant_msg_id, turn_id, tc.id, tc.name, json_dump(tc.arguments), now_iso()),
-                    )
-                    tool_row_id = int(tc_cur.lastrowid)
+                if step == 1:
+                    yield ("status", {"phase": "thinking", "text": "正在分析问题并规划步骤...", "step": step})
 
-                sig = f"{tc.name}:{json.dumps(tc.arguments, sort_keys=True, ensure_ascii=False)}"
-                if sig in seen_tool_signatures:
-                    result = ToolResult(
-                        ok=True,
-                        summary="跳过重复调用（已有相同结果）",
-                        content="本轮已使用完全相同的参数调用过该工具，请勿重复查询；请基于之前返回的结果直接作答或调整查询参数。",
-                    )
-                elif spec is None:
-                    result = ToolResult(
-                        ok=False,
-                        summary=f"工具 `{tc.name}` 当前不可用",
-                        content=f"工具 `{tc.name}` 在当前作用域或模式下不可用，请仅使用当前提供的工具列表。",
-                    )
+                turn_result: LLMTurnResult | None = None
+                active_step_deltas = []
+                active_step_reasoning_deltas = []
+                emitted_reasoning_sep = False
+                # Failover loop across resolved primary + fallback candidates
+                last_llm_error: LLMError | None = None
+                while active_candidate_idx < len(model_candidates):
+                    candidate = model_candidates[active_candidate_idx]
+                    candidate_settings = {**candidate.llm_settings, "thinkingMode": effective_thinking_mode}
+                    active_step_deltas = []
+                    active_step_reasoning_deltas = []
+                    emitted_reasoning_sep = False
+                    turn_result = None
+                    try:
+                        async for event in _iter_stream_cancellable(
+                            stream_llm_turn(
+                                candidate_settings,
+                                llm_messages,
+                                tools=openai_tools,
+                                tool_mode=tool_mode,
+                            ),
+                            cancel_event=cancel_event,
+                            is_disconnected=is_disconnected,
+                        ):
+                            if isinstance(event, LLMReasoningDeltaEvent):
+                                if event.text:
+                                    if not emitted_reasoning_sep and accumulated_reasoning_parts:
+                                        emitted_reasoning_sep = True
+                                        yield ("reasoning_delta", {"text": "\n\n", "step": step})
+                                    active_step_reasoning_deltas.append(event.text)
+                                    yield ("reasoning_delta", {"text": event.text, "step": step})
+                            elif isinstance(event, LLMDeltaEvent):
+                                if event.text:
+                                    active_step_deltas.append(event.text)
+                                    yield ("delta", {"text": event.text})
+                            elif isinstance(event, LLMTurnResult):
+                                turn_result = event
+                        final_provider = candidate.provider_name
+                        final_model = (turn_result.model if turn_result and turn_result.model else candidate.model)
+                        last_llm_error = None
+                        break
+                    except _TurnCancelledSignal:
+                        cancelled = True
+                        last_llm_error = None
+                        break
+                    except LLMError as exc:
+                        last_llm_error = exc
+                        # Only failover cleanly if no partial text/reasoning delta was emitted yet
+                        if active_step_deltas or active_step_reasoning_deltas or active_candidate_idx + 1 >= len(model_candidates):
+                            raise
+                        active_candidate_idx += 1
+                        next_cand = model_candidates[active_candidate_idx]
+                        used_fallback = True
+                        yield (
+                            "status",
+                            {
+                                "phase": "failover",
+                                "text": f"线路「{candidate.provider_name} / {candidate.model}」调用失败，已自动切换至备用线路「{next_cand.provider_name} / {next_cand.model}」",
+                                "step": step,
+                            },
+                        )
+                        yield (
+                            "model_selected",
+                            {
+                                "providerId": next_cand.provider_id,
+                                "providerName": next_cand.provider_name,
+                                "model": next_cand.model,
+                                "tier": next_cand.tier,
+                                "reason": f"主线路失败（{str(exc)[:80]}），已自动回退",
+                                "isFallback": True,
+                            },
+                        )
+                if last_llm_error is not None:
+                    raise last_llm_error
+
+                if cancelled:
+                    if active_step_reasoning_deltas:
+                        accumulated_reasoning_parts.append("".join(active_step_reasoning_deltas))
+                        active_step_reasoning_deltas = []
+                    if active_step_deltas:
+                        accumulated_answer_parts.append("".join(active_step_deltas))
+                        active_step_deltas = []
+                    break
+
+                if turn_result is None:
+                    break
+
+                final_model = turn_result.model or final_model
+                used_fallback = used_fallback or turn_result.used_fallback
+
+                step_reasoning = (getattr(turn_result, "reasoning", "") or "".join(active_step_reasoning_deltas)).strip()
+                active_step_reasoning_deltas = []
+                if step_reasoning:
+                    accumulated_reasoning_parts.append(step_reasoning)
+
+                step_text = turn_result.content or "".join(active_step_deltas)
+                if not turn_result.tool_calls:
+                    active_step_deltas = []
+                    if step_text.strip():
+                        accumulated_answer_parts.append(step_text)
+                    elif step > 1:
+                        needs_final_synthesis = True
+                    break
+
+                if active_step_deltas:
+                    accumulated_answer_parts.append("".join(active_step_deltas) + "\n\n")
+                    active_step_deltas = []
+                    yield ("delta", {"text": "\n\n"})
                 else:
-                    seen_tool_signatures.add(sig)
-                    progress_queue: asyncio.Queue[SSEEvent | None] = asyncio.Queue()
-
-                    async def _on_progress(phase: str, text: str) -> None:
-                        await progress_queue.put(("status", {"phase": phase, "text": text, "step": step}))
-
-                    async def _on_sse_event(event_name: str, data: dict[str, Any]) -> None:
-                        await progress_queue.put((event_name, data))
-
-                    tool_ctx = ToolContext(
-                        session_id=session_id,
-                        turn_id=turn_id,
-                        assistant_message_id=assistant_msg_id,
-                        scope_type=session["scopeType"],
-                        scope_id=session["scopeId"],
-                        knowledge_mode_enabled=True,
-                        approval_mode=effective_approval,
-                        ephemeral_context=ep_dict,
-                        active_skill=active_skill,
-                        skill_python_path=str(agent_settings.get("skillPythonPath") or ""),
-                        on_activate_skill=_on_activate_skill,
-                        on_progress=_on_progress,
-                        on_sse_event=_on_sse_event,
-                        auto_parsed_paper_ids=turn_auto_parsed_paper_ids,
-                    )
-
-                    async def _run_tool_task() -> ToolResult:
-                        try:
-                            return await spec.handler(tool_ctx, tc.arguments)
-                        except Exception as exc:
-                            return ToolResult(
-                                ok=False,
-                                summary=f"工具执行出错：{exc}",
-                                content=f"工具 `{tc.name}` 执行异常：{exc}",
-                            )
-                        finally:
-                            await progress_queue.put(None)
-
-                    tool_task = asyncio.create_task(_run_tool_task())
-                    while True:
-                        progress_evt = await progress_queue.get()
-                        if progress_evt is None:
-                            break
-                        yield progress_evt
-                    result = await tool_task
-
-                duration_ms = int((time.monotonic() - started_mono) * 1000)
-                status_str = "success" if result.ok else "error"
-                with connect() as conn:
-                    conn.execute(
-                        """
-                        UPDATE agent_tool_calls
-                        SET status = ?, result_summary = ?, result_json = ?, duration_ms = ?
-                        WHERE id = ?
-                        """,
-                        (
-                            status_str,
-                            result.summary[:500],
-                            json_dump(result.data if result.data is not None else {"summary": result.summary})[:16_000],
-                            duration_ms,
-                            tool_row_id,
-                        ),
-                    )
-
-                yield (
-                    "tool_call_end",
-                    {
-                        "callId": tc.id,
-                        "toolName": tc.name,
-                        "label": label,
-                        "status": status_str,
-                        "summary": result.summary,
-                        "durationMs": duration_ms,
-                    },
-                )
-
-                if result.activated_skill:
-                    yield ("skill_activated", {"skillId": result.activated_skill["id"], "name": result.activated_skill["name"], "slash": result.activated_skill.get("slash")})
-
-                if result.citations:
-                    new_citations = _dedupe_citations(all_citations, result.citations)
-                    all_citations.extend(new_citations)
-                    for cit in new_citations:
-                        yield ("citation", cit)
-
-                if result.proposal:
-                    yield ("action_proposal", result.proposal)
-
-                if result.executed_action:
-                    yield ("action_executed", result.executed_action)
-
-                if result.papertables:
-                    for pt in result.papertables:
-                        all_papertables.append(pt)
-                        yield ("papertable_created", pt)
-
-                if result.updated_papertables:
-                    for pt in result.updated_papertables:
-                        yield ("papertable_updated", pt)
-
-                if result.suggestions:
-                    for sugg in result.suggestions:
-                        clean_sugg = str(sugg or "").strip()
-                        if clean_sugg and clean_sugg not in all_suggestions:
-                            all_suggestions.append(clean_sugg)
+                    active_step_deltas = []
 
                 llm_messages.append(
                     {
-                        "role": "tool",
-                        "tool_call_id": tc.id,
-                        "name": tc.name,
-                        "content": (result.content or result.summary)[:15_000],
+                        "role": "assistant",
+                        "content": step_text,
+                        "tool_calls": [
+                            {
+                                "id": tc.id,
+                                "type": "function",
+                                "function": {
+                                    "name": tc.name,
+                                    "arguments": tc.raw_arguments or json.dumps(tc.arguments, ensure_ascii=False),
+                                },
+                            }
+                            for tc in turn_result.tool_calls
+                        ],
                     }
                 )
 
-            if cancelled:
-                break
-            if step >= max_steps:
-                needs_final_synthesis = True
-                break
-
-        # Dedicated final synthesis turn when tool step budget was reached (prevents cutoff & fake "tool unavailable" errors)
-        if needs_final_synthesis and not cancelled:
-            step_count += 1
-            yield (
-                "status",
-                {
-                    "phase": "synthesizing",
-                    "text": "已收集足够证据，正在整合生成最终回答...",
-                    "step": step_count,
-                },
-            )
-            synthesis_messages = [
-                *llm_messages,
-                {
-                    "role": "user",
-                    "content": (
-                        "[系统收敛提示] 工具调用步数已达上限，请勿再调用任何工具。"
-                        "请立即严格基于以上已获取的论文大纲、原文片段与检索证据，用清晰完整的中文 Markdown 直接回答用户的原始问题；"
-                        "若个别细节证据不足请如实注明，严禁编造。"
-                    ),
-                },
-            ]
-            synth_result: LLMTurnResult | None = None
-            synth_deltas: list[str] = []
-            last_llm_error = None
-            while active_candidate_idx < len(model_candidates):
-                candidate = model_candidates[active_candidate_idx]
-                synth_deltas = []
-                synth_result = None
-                try:
-                    async for event in stream_llm_turn(
-                        candidate.llm_settings,
-                        synthesis_messages,
-                        tools=last_openai_tools,
-                        tool_mode=tool_mode,
-                        force_text=True,
-                    ):
-                        if is_disconnected and await is_disconnected():
-                            cancelled = True
-                            break
-                        if isinstance(event, LLMDeltaEvent):
-                            if event.text:
-                                synth_deltas.append(event.text)
-                                yield ("delta", {"text": event.text})
-                        elif isinstance(event, LLMTurnResult):
-                            synth_result = event
-                    final_provider = candidate.provider_name
-                    final_model = (synth_result.model if synth_result and synth_result.model else candidate.model)
-                    last_llm_error = None
-                    break
-                except LLMError as exc:
-                    last_llm_error = exc
-                    if synth_deltas or active_candidate_idx + 1 >= len(model_candidates):
-                        raise
-                    active_candidate_idx += 1
-                    next_cand = model_candidates[active_candidate_idx]
-                    used_fallback = True
+                # Execute each requested tool sequentially to preserve DB consistency and clear streaming timeline
+                for tc in turn_result.tool_calls:
+                    if await _check_cancelled(cancel_event, is_disconnected):
+                        cancelled = True
+                        break
+                    spec = spec_by_name.get(tc.name)
+                    label = (spec.label if spec and spec.label else tc.name)
                     yield (
-                        "status",
+                        "tool_call_start",
                         {
-                            "phase": "failover",
-                            "text": f"线路「{candidate.provider_name} / {candidate.model}」调用失败，已自动切换至备用线路「{next_cand.provider_name} / {next_cand.model}」",
-                            "step": step_count,
+                            "callId": tc.id,
+                            "toolName": tc.name,
+                            "label": label,
+                            "arguments": tc.arguments,
                         },
                     )
-            if last_llm_error is not None:
-                raise last_llm_error
-            if synth_result is not None:
-                used_fallback = used_fallback or synth_result.used_fallback
-                synth_text = synth_result.content or "".join(synth_deltas)
-                if synth_text.strip():
-                    accumulated_answer_parts.append(synth_text)
-            elif cancelled and synth_deltas:
-                accumulated_answer_parts.append("".join(synth_deltas))
-    except LLMError as exc:
-        error_message = str(exc)
-    except Exception as exc:
-        error_message = f"Agent 执行出错：{exc}"
 
-    final_content = "".join(accumulated_answer_parts).strip()
-    final_status = "cancelled" if cancelled else ("error" if error_message else "completed")
-    finish_now = now_iso()
+                    started_mono = time.monotonic()
+                    with connect() as conn:
+                        tc_cur = conn.execute(
+                            """
+                            INSERT INTO agent_tool_calls(
+                                session_id, message_id, turn_id, call_id, tool_name,
+                                arguments_json, status, created_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, 'running', ?)
+                            """,
+                            (session_id, assistant_msg_id, turn_id, tc.id, tc.name, json_dump(tc.arguments), now_iso()),
+                        )
+                        tool_row_id = int(tc_cur.lastrowid)
 
-    with connect() as conn:
-        conn.execute(
-            """
-            UPDATE agent_messages
-            SET content = ?, active_skill_id = ?, citations_json = ?, suggestions_json = ?,
-                provider = ?, model = ?, status = ?, error = ?
-            WHERE id = ?
-            """,
-            (
-                final_content,
-                active_skill.id if active_skill else None,
-                json_dump(all_citations),
-                json_dump(all_suggestions),
-                final_provider,
-                final_model,
-                final_status,
-                error_message,
-                assistant_msg_id,
-            ),
+                    sig = f"{tc.name}:{json.dumps(tc.arguments, sort_keys=True, ensure_ascii=False)}"
+                    if sig in seen_tool_signatures:
+                        result = ToolResult(
+                            ok=True,
+                            summary="跳过重复调用（已有相同结果）",
+                            content="本轮已使用完全相同的参数调用过该工具，请勿重复查询；请基于之前返回的结果直接作答或调整查询参数。",
+                        )
+                    elif spec is None:
+                        result = ToolResult(
+                            ok=False,
+                            summary=f"工具 `{tc.name}` 当前不可用",
+                            content=f"工具 `{tc.name}` 在当前作用域或模式下不可用，请仅使用当前提供的工具列表。",
+                        )
+                    else:
+                        seen_tool_signatures.add(sig)
+                        progress_queue: asyncio.Queue[SSEEvent | None] = asyncio.Queue()
+
+                        async def _on_progress(phase: str, text: str) -> None:
+                            await progress_queue.put(("status", {"phase": phase, "text": text, "step": step}))
+
+                        async def _on_sse_event(event_name: str, data: dict[str, Any]) -> None:
+                            await progress_queue.put((event_name, data))
+
+                        tool_ctx = ToolContext(
+                            session_id=session_id,
+                            turn_id=turn_id,
+                            assistant_message_id=assistant_msg_id,
+                            scope_type=session["scopeType"],
+                            scope_id=session["scopeId"],
+                            knowledge_mode_enabled=True,
+                            approval_mode=effective_approval,
+                            ephemeral_context=ep_dict,
+                            active_skill=active_skill,
+                            skill_python_path=str(agent_settings.get("skillPythonPath") or ""),
+                            on_activate_skill=_on_activate_skill,
+                            on_progress=_on_progress,
+                            on_sse_event=_on_sse_event,
+                            auto_parsed_paper_ids=turn_auto_parsed_paper_ids,
+                        )
+
+                        async def _run_tool_task() -> ToolResult:
+                            try:
+                                return await spec.handler(tool_ctx, tc.arguments)
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as exc:
+                                return ToolResult(
+                                    ok=False,
+                                    summary=f"工具执行出错：{exc}",
+                                    content=f"工具 `{tc.name}` 执行异常：{exc}",
+                                )
+                            finally:
+                                await progress_queue.put(None)
+
+                        tool_task = asyncio.create_task(_run_tool_task())
+                        cancel_wait_task = asyncio.create_task(cancel_event.wait())
+                        get_task: asyncio.Task[SSEEvent | None] | None = None
+                        try:
+                            while True:
+                                if await _check_cancelled(cancel_event, is_disconnected):
+                                    raise _TurnCancelledSignal()
+                                get_task = asyncio.create_task(progress_queue.get())
+                                while not get_task.done():
+                                    await asyncio.wait(
+                                        {get_task, cancel_wait_task},
+                                        timeout=0.25 if is_disconnected is not None else None,
+                                        return_when=asyncio.FIRST_COMPLETED,
+                                    )
+                                    if cancel_event.is_set() or (
+                                        not get_task.done() and await _check_cancelled(cancel_event, is_disconnected)
+                                    ):
+                                        get_task.cancel()
+                                        try:
+                                            await get_task
+                                        except (asyncio.CancelledError, Exception):
+                                            pass
+                                        raise _TurnCancelledSignal()
+                                    if get_task.done():
+                                        break
+                                progress_evt = get_task.result()
+                                get_task = None
+                                if progress_evt is None:
+                                    break
+                                yield progress_evt
+                            result = await tool_task
+                        except GeneratorExit:
+                            tool_task.cancel()
+                            cancel_wait_task.cancel()
+                            if get_task is not None and not get_task.done():
+                                get_task.cancel()
+                            _mark_tool_call_cancelled(tool_row_id, started_mono)
+                            raise
+                        except (_TurnCancelledSignal, asyncio.CancelledError) as exc:
+                            tool_task.cancel()
+                            cancel_wait_task.cancel()
+                            if get_task is not None and not get_task.done():
+                                get_task.cancel()
+                            duration_ms = _mark_tool_call_cancelled(tool_row_id, started_mono)
+                            if isinstance(exc, asyncio.CancelledError):
+                                cancelled = True
+                                raise
+                            cancelled = True
+                            yield (
+                                "tool_call_end",
+                                {
+                                    "callId": tc.id,
+                                    "toolName": tc.name,
+                                    "label": label,
+                                    "status": "cancelled",
+                                    "summary": "已手动停止",
+                                    "durationMs": duration_ms,
+                                },
+                            )
+                            break
+                        finally:
+                            cancel_wait_task.cancel()
+                            if get_task is not None and not get_task.done():
+                                get_task.cancel()
+
+                    duration_ms = int((time.monotonic() - started_mono) * 1000)
+                    status_str = "success" if result.ok else "error"
+                    with connect() as conn:
+                        conn.execute(
+                            """
+                            UPDATE agent_tool_calls
+                            SET status = ?, result_summary = ?, result_json = ?, duration_ms = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                status_str,
+                                result.summary[:500],
+                                json_dump(result.data if result.data is not None else {"summary": result.summary})[:16_000],
+                                duration_ms,
+                                tool_row_id,
+                            ),
+                        )
+
+                    yield (
+                        "tool_call_end",
+                        {
+                            "callId": tc.id,
+                            "toolName": tc.name,
+                            "label": label,
+                            "status": status_str,
+                            "summary": result.summary,
+                            "durationMs": duration_ms,
+                        },
+                    )
+
+                    if result.activated_skill:
+                        yield ("skill_activated", {"skillId": result.activated_skill["id"], "name": result.activated_skill["name"], "slash": result.activated_skill.get("slash")})
+
+                    if result.citations:
+                        new_citations = _dedupe_citations(all_citations, result.citations)
+                        all_citations.extend(new_citations)
+                        for cit in new_citations:
+                            yield ("citation", cit)
+
+                    if result.proposal:
+                        yield ("action_proposal", result.proposal)
+
+                    if result.executed_action:
+                        yield ("action_executed", result.executed_action)
+
+                    if result.papertables:
+                        for pt in result.papertables:
+                            all_papertables.append(pt)
+                            yield ("papertable_created", pt)
+
+                    if result.updated_papertables:
+                        for pt in result.updated_papertables:
+                            yield ("papertable_updated", pt)
+
+                    if result.suggestions:
+                        for sugg in result.suggestions:
+                            clean_sugg = str(sugg or "").strip()
+                            if clean_sugg and clean_sugg not in all_suggestions:
+                                all_suggestions.append(clean_sugg)
+
+                    llm_messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc.id,
+                            "name": tc.name,
+                            "content": (result.content or result.summary)[:15_000],
+                        }
+                    )
+
+                if cancelled:
+                    break
+                if step >= max_steps:
+                    needs_final_synthesis = True
+                    break
+
+            # Dedicated final synthesis turn when tool step budget was reached (prevents cutoff & fake "tool unavailable" errors)
+            if needs_final_synthesis and not cancelled:
+                step_count += 1
+                yield (
+                    "status",
+                    {
+                        "phase": "synthesizing",
+                        "text": "已收集足够证据，正在整合生成最终回答...",
+                        "step": step_count,
+                    },
+                )
+                synthesis_messages = [
+                    *llm_messages,
+                    {
+                        "role": "user",
+                        "content": (
+                            "[系统收敛提示] 工具调用步数已达上限，请勿再调用任何工具。"
+                            "请立即严格基于以上已获取的论文大纲、原文片段与检索证据，用清晰完整的中文 Markdown 直接回答用户的原始问题；"
+                            "若个别细节证据不足请如实注明，严禁编造。"
+                        ),
+                    },
+                ]
+                synth_result: LLMTurnResult | None = None
+                active_step_deltas = []
+                active_step_reasoning_deltas = []
+                emitted_synth_reasoning_sep = False
+                last_llm_error = None
+                while active_candidate_idx < len(model_candidates):
+                    candidate = model_candidates[active_candidate_idx]
+                    candidate_settings = {**candidate.llm_settings, "thinkingMode": effective_thinking_mode}
+                    active_step_deltas = []
+                    active_step_reasoning_deltas = []
+                    emitted_synth_reasoning_sep = False
+                    synth_result = None
+                    try:
+                        async for event in _iter_stream_cancellable(
+                            stream_llm_turn(
+                                candidate_settings,
+                                synthesis_messages,
+                                tools=last_openai_tools,
+                                tool_mode=tool_mode,
+                                force_text=True,
+                            ),
+                            cancel_event=cancel_event,
+                            is_disconnected=is_disconnected,
+                        ):
+                            if isinstance(event, LLMReasoningDeltaEvent):
+                                if event.text:
+                                    if not emitted_synth_reasoning_sep and accumulated_reasoning_parts:
+                                        emitted_synth_reasoning_sep = True
+                                        yield ("reasoning_delta", {"text": "\n\n", "step": step_count})
+                                    active_step_reasoning_deltas.append(event.text)
+                                    yield ("reasoning_delta", {"text": event.text, "step": step_count})
+                            elif isinstance(event, LLMDeltaEvent):
+                                if event.text:
+                                    active_step_deltas.append(event.text)
+                                    yield ("delta", {"text": event.text})
+                            elif isinstance(event, LLMTurnResult):
+                                synth_result = event
+                        final_provider = candidate.provider_name
+                        final_model = (synth_result.model if synth_result and synth_result.model else candidate.model)
+                        last_llm_error = None
+                        break
+                    except _TurnCancelledSignal:
+                        cancelled = True
+                        last_llm_error = None
+                        break
+                    except LLMError as exc:
+                        last_llm_error = exc
+                        if active_step_deltas or active_step_reasoning_deltas or active_candidate_idx + 1 >= len(model_candidates):
+                            raise
+                        active_candidate_idx += 1
+                        next_cand = model_candidates[active_candidate_idx]
+                        used_fallback = True
+                        yield (
+                            "status",
+                            {
+                                "phase": "failover",
+                                "text": f"线路「{candidate.provider_name} / {candidate.model}」调用失败，已自动切换至备用线路「{next_cand.provider_name} / {next_cand.model}」",
+                                "step": step_count,
+                            },
+                        )
+                if last_llm_error is not None:
+                    raise last_llm_error
+                if synth_result is not None and not cancelled:
+                    used_fallback = used_fallback or synth_result.used_fallback
+                    synth_reasoning = (getattr(synth_result, "reasoning", "") or "".join(active_step_reasoning_deltas)).strip()
+                    active_step_reasoning_deltas = []
+                    if synth_reasoning:
+                        accumulated_reasoning_parts.append(synth_reasoning)
+                    synth_text = synth_result.content or "".join(active_step_deltas)
+                    active_step_deltas = []
+                    if synth_text.strip():
+                        accumulated_answer_parts.append(synth_text)
+                elif cancelled:
+                    if active_step_reasoning_deltas:
+                        accumulated_reasoning_parts.append("".join(active_step_reasoning_deltas))
+                        active_step_reasoning_deltas = []
+                    if active_step_deltas:
+                        accumulated_answer_parts.append("".join(active_step_deltas))
+                        active_step_deltas = []
+        except (asyncio.CancelledError, GeneratorExit):
+            cancelled = True
+            raise
+        except LLMError as exc:
+            error_message = str(exc)
+        except Exception as exc:
+            error_message = f"Agent 执行出错：{exc}"
+
+        final_status = "cancelled" if cancelled else ("error" if error_message else "completed")
+        _persist_turn_final_state(
+            session_id=session_id,
+            turn_id=turn_id,
+            assistant_msg_id=assistant_msg_id,
+            accumulated_answer_parts=accumulated_answer_parts,
+            accumulated_reasoning_parts=accumulated_reasoning_parts,
+            active_skill_id=active_skill.id if active_skill else None,
+            all_citations=all_citations,
+            all_suggestions=all_suggestions,
+            final_provider=final_provider,
+            final_model=final_model,
+            final_status=final_status,
+            error_message=error_message,
         )
-        conn.execute("UPDATE agent_sessions SET updated_at = ? WHERE id = ?", (finish_now, session_id))
-        if final_status == "completed":
-            compact_session_memory_if_needed(conn, session_id)
+        finalized = True
 
-    if error_message:
-        yield ("error", {"message": error_message, "recoverable": True})
-    else:
-        if all_suggestions and not cancelled:
-            yield ("suggestions", {"items": all_suggestions})
-        yield (
-            "turn_done",
-            {
-                "sessionId": session_id,
-                "turnId": turn_id,
-                "assistantMessageId": assistant_msg_id,
-                "status": final_status,
-                "provider": final_provider,
-                "model": final_model,
-                "steps": step_count,
-                "usedFallback": used_fallback,
-                "citationCount": len(all_citations),
-                "papertableCount": len(all_papertables),
-            },
-        )
+        if error_message:
+            yield ("error", {"message": error_message, "recoverable": True})
+        else:
+            if all_suggestions and not cancelled:
+                yield ("suggestions", {"items": all_suggestions})
+            yield (
+                "turn_done",
+                {
+                    "sessionId": session_id,
+                    "turnId": turn_id,
+                    "assistantMessageId": assistant_msg_id,
+                    "status": final_status,
+                    "provider": final_provider,
+                    "model": final_model,
+                    "steps": step_count,
+                    "usedFallback": used_fallback,
+                    "citationCount": len(all_citations),
+                    "papertableCount": len(all_papertables),
+                },
+            )
+    finally:
+        try:
+            if not finalized:
+                if active_step_reasoning_deltas:
+                    accumulated_reasoning_parts.append("".join(active_step_reasoning_deltas))
+                    active_step_reasoning_deltas = []
+                if active_step_deltas:
+                    accumulated_answer_parts.append("".join(active_step_deltas))
+                    active_step_deltas = []
+                if not error_message:
+                    cancelled = True
+                _persist_turn_final_state(
+                    session_id=session_id,
+                    turn_id=turn_id,
+                    assistant_msg_id=assistant_msg_id,
+                    accumulated_answer_parts=accumulated_answer_parts,
+                    accumulated_reasoning_parts=accumulated_reasoning_parts,
+                    active_skill_id=active_skill.id if active_skill else None,
+                    all_citations=all_citations,
+                    all_suggestions=all_suggestions,
+                    final_provider=final_provider,
+                    final_model=final_model,
+                    final_status="cancelled" if cancelled else ("error" if error_message else "completed"),
+                    error_message=error_message,
+                )
+        finally:
+            _unregister_active_turn(session_id, turn_id, done_event, done_thread_event)

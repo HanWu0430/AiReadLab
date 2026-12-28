@@ -73,7 +73,7 @@ import {
   type EmbedPdfBridgeState,
   type EmbedPdfSessionActions
 } from "./pdf/EmbedPdfReader";
-import { normalizeSpreadMode } from "./pdf/embedpdf-helpers";
+import { normalizeSpreadMode, type AnnotationPositionResolution } from "./pdf/embedpdf-helpers";
 import { MarkdownContent } from "./MarkdownContent";
 import { useConfirm } from "./ConfirmDialog";
 import type { AgentAskRequest, AgentReportSyncEvent, LiveReaderContext } from "./agent/WorkspaceAgentContext";
@@ -167,6 +167,7 @@ export function PaperWorkspace({
   const attachFileInput = useRef<HTMLInputElement>(null);
   const pdfSearchInputRef = useRef<HTMLInputElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
+  const assistantPaneRef = useRef<HTMLElement>(null);
   const quickNoteInputRef = useRef<HTMLTextAreaElement>(null);
   const pdfActionsRef = useRef<EmbedPdfSessionActions>(NOOP_ACTIONS);
   const appliedNavigationRequestRef = useRef<number | null>(null);
@@ -240,6 +241,7 @@ export function PaperWorkspace({
   const [pdfRenderKey, setPdfRenderKey] = useState(0);
   const [editingAnnotationId, setEditingAnnotationId] = useState<number | null>(null);
   const [annotationDraft, setAnnotationDraft] = useState<AnnotationDraft | null>(null);
+  const [annotationAlignments, setAnnotationAlignments] = useState<Record<number, AnnotationPositionResolution>>({});
   const [annotationSearchQuery, setAnnotationSearchQuery] = useState("");
   const [annotationColorFilter, setAnnotationColorFilter] = useState<string | null>(null);
   const [quickNoteText, setQuickNoteText] = useState("");
@@ -265,6 +267,25 @@ export function PaperWorkspace({
       onReaderContextChange?.(null);
     };
   }, [onReaderContextChange]);
+
+  useEffect(() => {
+    setAnnotationAlignments({});
+  }, [paper.id, activeFile?.id]);
+
+  useEffect(() => {
+    if (editingAnnotationId === null || assistantCollapsed || readerFocusMode || assistantView !== "annotations") {
+      return;
+    }
+    const rafId = window.requestAnimationFrame(() => {
+      const card =
+        assistantPaneRef.current?.querySelector<HTMLElement>(".annotation-card.editing") ??
+        document.querySelector<HTMLElement>(".annotation-card.editing");
+      if (card && typeof card.scrollIntoView === "function") {
+        card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [assistantCollapsed, assistantView, editingAnnotationId, readerFocusMode]);
 
   // Apply Agent report edit events cleanly without clobbering unsaved draft edits.
   useEffect(() => {
@@ -858,10 +879,18 @@ export function PaperWorkspace({
   }
 
   function jumpToAnnotation(annotation: NonNullable<Paper["annotations"]>[number]) {
-    const targetPage = annotationPageNumber(annotation);
+    const isCurrentFileAnnotation = !annotation.file_id || annotation.file_id === activeFile?.id;
+    const alignment = isCurrentFileAnnotation ? annotationAlignments[annotation.id] : undefined;
+    const targetPage =
+      alignment?.status === "reanchored" && alignment.pageNumber
+        ? alignment.pageNumber
+        : annotationPageNumber(annotation);
     if (!targetPage) {
       setMessage("这条批注没有页码信息。");
       return;
+    }
+    if (alignment?.status === "stale") {
+      setMessage(`该批注原文本在当前 PDF 中未找到（原记录第 ${targetPage} 页），已隐藏错位高亮。`);
     }
     if (annotation.file_id && annotation.file_id !== activeFile?.id && files.some((file) => file.id === annotation.file_id)) {
       setPendingPageAfterFileSwitch(targetPage);
@@ -948,14 +977,22 @@ export function PaperWorkspace({
   }, [activeFile?.id, activeFile?.parsed_text, files, navigationRequest, paper.annotations, paper.id, paper.sections, paperSections, pages, pageLayout]);
 
   function beginEditAnnotation(annotation: NonNullable<Paper["annotations"]>[number]) {
+    const isCurrentFileAnnotation = !annotation.file_id || annotation.file_id === activeFile?.id;
+    const alignment = isCurrentFileAnnotation ? annotationAlignments[annotation.id] : undefined;
+    const initialPage =
+      alignment?.status === "reanchored" && alignment.pageNumber
+        ? alignment.pageNumber
+        : annotationPageNumber(annotation);
     setEditingAnnotationId(annotation.id);
     setAnnotationDraft({
       text: annotation.text ?? "",
       translation: annotation.translation ?? "",
       note: annotation.note ?? "",
-      pageNumber: String(annotationPageNumber(annotation) ?? ""),
+      pageNumber: String(initialPage ?? ""),
       color: annotation.color ?? "#facc15"
     });
+    setReaderFocusMode(false);
+    setAssistantCollapsed(false);
     setAssistantView("annotations");
   }
 
@@ -982,6 +1019,17 @@ export function PaperWorkspace({
       setMessage("页码必须是大于 0 的整数。");
       return;
     }
+    const targetAnnotation = (paper.annotations ?? []).find((item) => item.id === editingAnnotationId);
+    const isCurrentFileAnnotation =
+      targetAnnotation && (!targetAnnotation.file_id || targetAnnotation.file_id === activeFile?.id);
+    const alignment = isCurrentFileAnnotation ? annotationAlignments[editingAnnotationId] : undefined;
+    const reanchoredPosition =
+      alignment?.status === "reanchored" &&
+      alignment.position &&
+      targetAnnotation &&
+      targetAnnotation.text.trim() === text
+        ? alignment.position
+        : undefined;
     setAnnotationWorking(true);
     try {
       await api.updateAnnotation(paper.id, editingAnnotationId, {
@@ -989,7 +1037,8 @@ export function PaperWorkspace({
         translation: annotationDraft.translation.trim() || null,
         note: annotationDraft.note.trim() || null,
         pageNumber,
-        color: annotationDraft.color || "#facc15"
+        color: annotationDraft.color || "#facc15",
+        ...(reanchoredPosition ? { position: reanchoredPosition } : {})
       });
       cancelEditAnnotation();
       await onRefresh();
@@ -1855,6 +1904,9 @@ export function PaperWorkspace({
     const queryLower = annotationSearchQuery.trim().toLowerCase();
     const colorLower = annotationColorFilter ? annotationColorFilter.trim().toLowerCase() : null;
     return (paper.annotations ?? []).filter((annotation) => {
+      if (editingAnnotationId !== null && annotation.id === editingAnnotationId) {
+        return true;
+      }
       if (colorLower && (annotation.color || "#fde047").trim().toLowerCase() !== colorLower) {
         return false;
       }
@@ -1866,7 +1918,7 @@ export function PaperWorkspace({
         .filter(Boolean)
         .some((field) => String(field).toLowerCase().includes(queryLower));
     });
-  }, [paper.annotations, annotationColorFilter, annotationSearchQuery]);
+  }, [paper.annotations, annotationColorFilter, annotationSearchQuery, editingAnnotationId]);
 
   async function saveQuickNote() {
     if (annotationWorking) {
@@ -1968,6 +2020,7 @@ export function PaperWorkspace({
       <EmbedPdfSessionProvider
         fileId={activeFile?.id}
         fileName={activeFile?.original_name}
+        fileHash={activeFile?.file_hash ?? null}
         fileUrl={fileUrl}
         renderKey={pdfRenderKey}
         initialPage={page}
@@ -2636,10 +2689,15 @@ export function PaperWorkspace({
             <EmbedPdfStage
               fileUrl={fileUrl}
               fileName={activeFile?.original_name}
+              fileHash={activeFile?.file_hash ?? null}
+              hasExtractableText={
+                activeFile ? Boolean(activeFile.parsed_text?.trim()) || activeFile.parse_status !== "done" : true
+              }
               isRemote={activeFileIsRemote}
               remoteDownloading={activeFileDownloading}
               readerTheme={readerTheme}
               annotations={activeFileAnnotations}
+              onAnnotationAlignmentsChange={setAnnotationAlignments}
               working={working}
               translationWorking={translationWorking}
               annotationWorking={annotationWorking}
@@ -2669,7 +2727,7 @@ export function PaperWorkspace({
             />
           </section>
 
-          <aside className="assistant-pane" data-tour-id="reader-assistant">
+          <aside ref={assistantPaneRef} className="assistant-pane" data-tour-id="reader-assistant">
             <div className="lg-inspector-top">
               <div className="assistant-tabs assistant-tabs-compact" role="tablist" aria-label="论文面板切换" data-tour-id="reader-assistant-tabs">
                 <button
@@ -2960,6 +3018,12 @@ export function PaperWorkspace({
                         {filteredAnnotations.map((annotation) => {
                           const draft = editingAnnotationId === annotation.id ? annotationDraft : null;
                           const badgeColor = annotation.color || "#fde047";
+                          const isCurrentFileAnnotation = !annotation.file_id || annotation.file_id === activeFile?.id;
+                          const alignment = isCurrentFileAnnotation ? annotationAlignments[annotation.id] : undefined;
+                          const displayPage =
+                            alignment?.status === "reanchored" && alignment.pageNumber
+                              ? alignment.pageNumber
+                              : annotationPageNumber(annotation);
                           return (
                             <div key={annotation.id} className={`annotation-card lg-annotation-card ${draft ? "editing" : ""}`}>
                               {draft ? (
@@ -3020,7 +3084,23 @@ export function PaperWorkspace({
                                   <div className="annotation-card-header">
                                     <span className="lg-annotation-meta">
                                       <i className="lg-annotation-swatch" style={{ backgroundColor: badgeColor }} aria-hidden="true" />
-                                      <span>第 {annotationPageNumber(annotation) || "-"} 页 · {sourceLabel(annotation.source)}</span>
+                                      <span>第 {displayPage || "-"} 页 · {sourceLabel(annotation.source)}</span>
+                                      {alignment?.status === "stale" && (
+                                        <span
+                                          className="lg-annotation-status is-stale"
+                                          title="原批注文本在当前版本 PDF 中未匹配到，已隐藏错位高亮"
+                                        >
+                                          位置已过期
+                                        </span>
+                                      )}
+                                      {alignment?.status === "reanchored" && (
+                                        <span
+                                          className="lg-annotation-status is-reanchored"
+                                          title="原批注位置在当前 PDF 中发生了移动，已按正文文本自动重定位"
+                                        >
+                                          已重定位
+                                        </span>
+                                      )}
                                     </span>
                                     <div className="annotation-actions">
                                       <button type="button" onClick={() => jumpToAnnotation(annotation)} disabled={annotationWorking} title="跳转到正文位置">

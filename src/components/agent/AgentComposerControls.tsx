@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronRight, Cpu } from "lucide-react";
+import { Brain, Check, ChevronDown, ChevronRight, Cpu } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 import type { SelectableModelsCatalog } from "../../types";
 import { useDismissable } from "./useDismissable";
@@ -155,5 +155,34 @@ export function AgentModelPicker({
         </div>
       )}
     </div>
+  );
+}
+
+export function AgentThinkingToggle({
+  enabled,
+  disabled,
+  onToggle
+}: {
+  enabled: boolean;
+  disabled?: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={`agd-think-btn${enabled ? " is-active" : ""}`}
+      aria-pressed={enabled}
+      aria-label="深度思考"
+      title={
+        enabled
+          ? "深度思考已开启：模型会先推理再作答（点击关闭）"
+          : "深度思考已关闭：直接快速作答（点击开启）"
+      }
+      disabled={disabled}
+      onClick={onToggle}
+    >
+      <Brain size={13} />
+      <span>深度思考</span>
+    </button>
   );
 }

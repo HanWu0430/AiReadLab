@@ -267,11 +267,13 @@
 }
 .agent-drawer .agent-user-text { color: var(--lg-ink-primary); font-size: 13px; line-height: 1.55; }
 .agent-drawer .agent-message.role-assistant { min-width: 0; }
+.agent-drawer .agent-message .agent-message-content { min-width: 0; max-width: 100%; }
 .agent-drawer .agent-message-meta { color: var(--lg-ink-muted); font-size: 11px; }
 .agent-drawer .agent-skill-badge { background: var(--lg-ai-bg); color: var(--lg-ai-fg); }
 .agent-drawer .agent-model-badge { color: var(--lg-ink-muted); font-size: 10.5px; }
 .agent-drawer .agent-message .agent-message-content .markdown-preview,
 .agent-drawer .agent-message .agent-message-content .markdown-preview.compact {
+  min-width: 0; max-width: 100%;
   color: var(--lg-ink-primary); font-family: var(--lg-p-font-sans); font-size: 13px; line-height: 1.62;
 }
 .agent-drawer .agent-message .markdown-preview h1,
@@ -279,6 +281,30 @@
 .agent-drawer .agent-message .markdown-preview h3 { color: var(--lg-ink-primary); font-weight: 600; letter-spacing: 0; }
 .agent-drawer .agent-message .markdown-preview code { background: var(--lg-subtle-bg); color: var(--lg-ai-fg); }
 .agent-drawer .agent-message .markdown-preview blockquote { border-left-color: var(--lg-ai-border); color: var(--lg-ink-secondary); }
+.agent-drawer .agent-message .markdown-preview hr { border-top-color: var(--lg-border); }
+.agent-drawer .agent-message .markdown-preview .markdown-table-wrap {
+  border-color: var(--lg-border);
+  background: var(--lg-surface);
+}
+.agent-drawer .agent-message .markdown-preview th {
+  background: var(--lg-p-gray-50);
+  color: var(--lg-ink-primary);
+  border-bottom-color: var(--lg-border-strong);
+}
+.agent-drawer .agent-message .markdown-preview td {
+  color: var(--lg-ink-primary);
+}
+.agent-drawer .agent-message .markdown-preview th:not(:last-child),
+.agent-drawer .agent-message .markdown-preview td:not(:last-child),
+.agent-drawer .agent-message .markdown-preview tbody tr:not(:last-child) td {
+  border-color: var(--lg-border);
+}
+.agent-drawer .agent-message .markdown-preview tbody tr:nth-child(even) td {
+  background: rgba(24, 24, 27, 0.018);
+}
+.agent-drawer .agent-message .markdown-preview tbody tr:hover td {
+  background: rgba(24, 24, 27, 0.032);
+}
 .agent-drawer .agent-inline-citations { white-space: nowrap; }
 .agent-drawer .agent-inline-citation {
   display: inline; min-width: 0; height: auto; padding: 0 2px; border: 0; border-radius: 4px;
@@ -291,6 +317,63 @@
 .agent-drawer .agent-tool-timeline-toggle:hover { background: var(--lg-subtle-bg); color: var(--lg-ink-primary); }
 .agent-drawer .agent-tool-call-body strong { color: var(--lg-ink-primary); font-weight: 500; }
 .agent-drawer .agent-tool-call-body small { color: var(--lg-ink-muted); font-size: 11px; }
+
+.agent-drawer .agent-thinking-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.agent-drawer .agent-thinking-toggle {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 5px;
+  min-height: 26px;
+  height: 26px;
+  padding: 0 8px 0 4px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--lg-ink-muted);
+  font: 500 11.5px/1.35 var(--lg-p-font-sans);
+  cursor: pointer;
+}
+.agent-drawer .agent-thinking-toggle:hover {
+  background: var(--lg-subtle-bg);
+  color: var(--lg-ink-primary);
+}
+.agent-drawer .agent-thinking-block.is-thinking .agent-thinking-toggle svg {
+  color: var(--lg-ai-fg);
+}
+.agent-drawer .agent-thinking-block.is-thinking .agent-thinking-label {
+  background: linear-gradient(90deg, var(--lg-ink-muted) 15%, var(--lg-ai-fg) 50%, var(--lg-ink-muted) 85%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: craftShimmer 2.1s linear infinite;
+}
+.agent-drawer .agent-thinking-meta {
+  color: var(--lg-ink-placeholder);
+  font-size: 10.5px;
+  font-weight: 400;
+}
+.agent-drawer .agent-thinking-body {
+  margin: 2px 0 4px 8px;
+  padding: 8px 10px;
+  border-left: 1.5px solid var(--lg-ai-border);
+  border-radius: 0 8px 8px 0;
+  background: var(--lg-p-gray-50);
+  color: var(--lg-ink-secondary);
+  font-family: var(--lg-p-font-sans);
+  font-size: 12px;
+  line-height: 1.58;
+  max-height: 240px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
 .agent-drawer .agent-citation-item { min-width: 0; }
 .agent-drawer .agent-citation-pill { list-style: none; cursor: pointer; }
@@ -339,12 +422,54 @@
 }
 .agent-drawer .agent-composer-card .agent-composer-box textarea::placeholder { color: var(--lg-ink-placeholder); }
 .agent-drawer .agent-composer-bottom { padding-top: 5px; border-top: 1px solid var(--line-subtle); }
-.agent-drawer .agent-composer-bottom > .agd-picker { flex: 1 1 auto; max-width: calc(100% - 40px); }
+.agent-drawer .agent-composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: calc(100% - 40px);
+}
+.agent-drawer .agent-composer-tools > .agd-picker { flex: 0 1 auto; min-width: 0; }
 .agent-drawer .agd-picker { position: relative; min-width: 0; }
 .agent-drawer .agd-pill-btn {
-  display: inline-flex; align-items: center; gap: 7px; width: 100%; min-width: 0; height: 28px; padding: 0 8px;
+  display: inline-flex; align-items: center; gap: 7px; max-width: 100%; min-width: 0; height: 28px; padding: 0 8px;
   border: 1px solid transparent; border-radius: 7px; background: var(--lg-subtle-bg); color: var(--lg-ink-secondary);
   font: 500 11.5px/1.35 var(--lg-p-font-sans); box-shadow: none; cursor: pointer;
+}
+.agent-drawer .agd-think-btn {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: var(--lg-subtle-bg);
+  color: var(--lg-ink-secondary);
+  font: 500 11.5px/1.35 var(--lg-p-font-sans);
+  box-shadow: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color .14s ease, border-color .14s ease, color .14s ease;
+}
+.agent-drawer .agd-think-btn:hover:not(:disabled) {
+  border-color: var(--lg-border);
+  background: var(--lg-surface);
+  color: var(--lg-ink-primary);
+}
+.agent-drawer .agd-think-btn.is-active {
+  border-color: var(--lg-ai-border);
+  background: var(--lg-ai-bg);
+  color: var(--lg-ai-fg);
+}
+.agent-drawer .agd-think-btn.is-active:hover:not(:disabled) {
+  background: var(--lg-ai-bg-hover);
+}
+.agent-drawer .agd-think-btn:disabled {
+  opacity: .5;
+  cursor: not-allowed;
 }
 .agent-drawer .agd-pill-btn:hover:not(:disabled),
 .agent-drawer .agd-pill-btn.is-open { border-color: var(--lg-border); background: var(--lg-surface); color: var(--lg-ink-primary); }
@@ -424,6 +549,8 @@
   .agent-drawer .agent-drawer-header-actions { gap: 0; }
   .agent-drawer .agent-drawer-header-actions .icon-button { width: 26px; height: 26px; }
   .agent-drawer .agent-composer { padding-right: 9px; padding-left: 9px; }
+  .agent-drawer .agent-composer-tools { gap: 4px; }
+  .agent-drawer .agd-think-btn { padding: 0 7px; gap: 4px; }
   .agent-drawer .agent-message.role-user { max-width: 96%; }
 }
 
@@ -440,6 +567,7 @@
   .agent-drawer,
   .agent-drawer .agent-message,
   .agent-drawer .agent-citation-chevron,
+  .agent-drawer .agent-thinking-label,
   .agent-drawer .agent-composer-card,
   .agent-drawer button { animation: none !important; transition: none !important; }
 }
