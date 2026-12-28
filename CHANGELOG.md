@@ -4,6 +4,25 @@ All notable changes to **AiReadLab (艾瑞德)** will be documented in this file
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.3] - 2026-12-28
+
+### Added
+
+- Agent deep thinking toggle (`auto`/`on`/`off`) with live `reasoning_delta` streaming, persistent reasoning storage, `<think>`/provider parameter normalization, automatic fallback when unsupported by strict endpoints, and collapsible thinking blocks in message threads.
+- Dedicated translation model slot (`routing.translation`) in Settings **Tier Routing** (defaulting to the `fast` tier when unset), with fallback resolution on selection translation endpoints and unified dirty-state saving from the Settings footer.
+- Live PDF annotation position verification and automatic re-anchoring via PDFium text search (`fileHash` tracking on new highlights/snapshots, automatic relocation for moved passages, and `位置已过期` / `已重定位` sidebar badges).
+- GFM pipe table and horizontal rule (`---`) rendering support inside `MarkdownContent` for AI assistant responses and PaperTable outputs.
+
+### Changed
+
+- Enabled SQLite WAL mode with a 30-second busy timeout (`busy_timeout = 30000`) and added 15-second SSE keepalive heartbeats plus explicit backend turn cancellation (`POST /agent/sessions/{session_id}/cancel`) and orphaned streaming-state healing.
+
+### Fixed
+
+- Cleared streaming spinners immediately and preserved user prompts/error details when stopping generation or when an SSE turn fails before persistence.
+- Prevented stale or mismatched-PDF annotation rectangles from highlighting unrelated text, and warned users clearly when jumping to stale annotations.
+- Fixed clicking "编辑详情" in the PDF floating popover so the right assistant panel exits focus/collapsed mode, stays visible past active search/color filters, and scrolls the edit form into view.
+
 ## [0.3.2] - 2026-12-18
 
 ### Added
